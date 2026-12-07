@@ -50,7 +50,8 @@ LADO = 2 * math.pi * R
 
 
 def sem_acento(t):
-    return unicodedata.normalize("NFKD", t).encode("ascii", "ignore").decode().upper().strip()
+    t = unicodedata.normalize("NFKD", t).encode("ascii", "ignore").decode().upper().replace("-", " ")
+    return " ".join(t.split())
 
 
 # ------------------------------------------------------------ UTM 22S -> lon/lat (GRS80)
@@ -80,20 +81,19 @@ def utm_para_lonlat(x, y, meridiano=-51.0):
 def le_municipios(nomes):
     r = shapefile.Reader(str(LIMITES), encoding="utf-8")
     procurados = {sem_acento(n) for n in nomes}
-    aneis, achados = [], []
+    municipios = []  # (nome, anéis do município)
     for s in r.iterShapeRecords():
         nome = str(s.record[0])
         if sem_acento(nome) not in procurados:
             continue
-        achados.append(nome)
         pts = s.shape.points
         partes = list(s.shape.parts) + [len(pts)]
-        for i in range(len(partes) - 1):
-            aneis.append([utm_para_lonlat(x, y) for x, y in pts[partes[i]:partes[i + 1]]])
-    faltando = procurados - {sem_acento(n) for n in achados}
+        municipios.append((nome, [[utm_para_lonlat(x, y) for x, y in pts[partes[i]:partes[i + 1]]]
+                                  for i in range(len(partes) - 1)]))
+    faltando = procurados - {sem_acento(n) for n, _ in municipios}
     if faltando:
         sys.exit(f"Município(s) não encontrado(s) no shapefile: {', '.join(sorted(faltando))}")
-    return achados, aneis
+    return municipios
 
 
 def dentro(lon, lat, aneis):
@@ -125,22 +125,25 @@ def tile_para_lonlat(x, y, z):
 
 
 def tiles_do_municipio(aneis, z):
-    lons = [p[0] for a in aneis for p in a]
-    lats = [p[1] for a in aneis for p in a]
-    x0, y0 = lonlat_para_tile(min(lons), max(lats), z)
-    x1, y1 = lonlat_para_tile(max(lons), min(lats), z)
+    """Tiles que tocam o município (varredura linha a linha: rápida mesmo para muitas cidades)."""
+    aneis_t = [[lonlat_para_tile(lon, lat, z) for lon, lat in anel] for anel in aneis]
+    ys = [p[1] for a in aneis_t for p in a]
     sel = set()
-    for tx in range(int(x0), int(x1) + 1):
-        for ty in range(int(y0), int(y1) + 1):
-            for fx, fy in ((0.5, 0.5), (0, 0), (1, 0), (0, 1), (1, 1)):
-                if dentro(*tile_para_lonlat(tx + fx, ty + fy, z), aneis):
+    for ty in range(int(min(ys)), int(max(ys)) + 1):
+        for y in (ty + 0.02, ty + 0.5, ty + 0.98):
+            cortes = []
+            for anel in aneis_t:
+                for (x1, y1), (x2, y2) in zip(anel, anel[1:] + anel[:1]):
+                    if (y1 > y) != (y2 > y):
+                        cortes.append(x1 + (y - y1) * (x2 - x1) / (y2 - y1))
+            cortes.sort()
+            for a, b in zip(cortes[::2], cortes[1::2]):
+                for tx in range(int(a), int(b) + 1):
                     sel.add((tx, ty))
-                    break
-    # tiles cortados pela divisa que não pegaram nenhum dos 5 pontos
-    for anel in aneis:
-        for lon, lat in anel[::5]:
-            tx, ty = lonlat_para_tile(lon, lat, z)
-            sel.add((int(tx), int(ty)))
+    # a própria divisa
+    for anel in aneis_t:
+        for x, y in anel:
+            sel.add((int(x), int(y)))
     return sel
 
 
@@ -180,12 +183,18 @@ def webp(im):
 
 def main():
     nomes = sys.argv[1:] or ["Urussanga"]
-    achados, aneis = le_municipios(nomes)
-    print(f"Municípios: {', '.join(achados)}")
+    municipios = le_municipios(nomes)
+    achados = [n for n, _ in municipios]
+    aneis = [a for _, an in municipios for a in an]
+    print(f"Municípios: {', '.join(achados)}", flush=True)
     CACHE.mkdir(exist_ok=True)
     SAIDA.mkdir(exist_ok=True)
 
-    sel = tiles_do_municipio(aneis, ZOOM_MAX)
+    sel = set()
+    for nome, an in municipios:
+        s = tiles_do_municipio(an, ZOOM_MAX)
+        print(f"   {nome}: {len(s)} tiles", flush=True)
+        sel |= s
     blocos = sorted({(x // BLOCO, y // BLOCO) for x, y in sel})
     print(f"Zoom {ZOOM_MAX}: {len(sel)} tiles em {len(blocos)} pedidos ao servidor do Estado")
 
@@ -197,35 +206,53 @@ def main():
             if feitos % 10 == 0 or feitos == len(blocos):
                 print(f"   baixados {feitos}/{len(blocos)} ({time.time() - inicio:.0f}s)", flush=True)
 
-    # corta cada bloco em tiles 256 px
-    tiles = {}
-    for bx, by in blocos:
+    # Cada bloco (4x4 tiles do zoom 17) vira: 16 tiles z17, 4 tiles z16 e 1 tile z15.
+    # Processa um bloco por vez e guarda só os bytes já comprimidos (pouca memória).
+    print("Cortando e comprimindo…", flush=True)
+    saida_tiles = {}
+    nivel15 = {}
+    for n, (bx, by) in enumerate(blocos, 1):
         im = Image.open(CACHE / f"{ZOOM_MAX}_{bx}_{by}.jpg").convert("RGB")
+        tela = Image.new("RGBA", (256 * BLOCO, 256 * BLOCO), (0, 0, 0, 0))
         for i in range(BLOCO):
             for j in range(BLOCO):
                 tx, ty = bx * BLOCO + i, by * BLOCO + j
                 if (tx, ty) in sel:
-                    tiles[(ZOOM_MAX, tx, ty)] = im.crop((i * 256, j * 256, i * 256 + 256, j * 256 + 256))
-    print(f"Montando zooms {ZOOM_MIN}–{ZOOM_MAX - 1}…", flush=True)
+                    caixa = (i * 256, j * 256, i * 256 + 256, j * 256 + 256)
+                    pedaco = im.crop(caixa)
+                    saida_tiles[(ZOOM_MAX, tx, ty)] = webp(pedaco)
+                    tela.paste(pedaco, caixa[:2])
+        for qi in range(2):
+            for qj in range(2):
+                if any((bx * BLOCO + qi * 2 + a, by * BLOCO + qj * 2 + b) in sel for a in range(2) for b in range(2)):
+                    q = tela.crop((qi * 512, qj * 512, qi * 512 + 512, qj * 512 + 512)).resize((256, 256), Image.LANCZOS)
+                    saida_tiles[(ZOOM_MAX - 1, bx * 2 + qi, by * 2 + qj)] = webp(q)
+        nivel15[(bx, by)] = webp(tela.resize((256, 256), Image.LANCZOS))
+        saida_tiles[(ZOOM_MAX - 2, bx, by)] = nivel15[(bx, by)]
+        if n % 200 == 0:
+            print(f"   {n}/{len(blocos)} blocos", flush=True)
+    print(f"Montando zooms {ZOOM_MIN}–{ZOOM_MAX - 3}…", flush=True)
     # zooms menores: junta 4 tiles filhos e reduz
-    atual = {(x, y): img for (z, x, y), img in tiles.items()}
-    saida_tiles = {(ZOOM_MAX, x, y): webp(img) for (x, y), img in atual.items()}
-    for z in range(ZOOM_MAX - 1, ZOOM_MIN - 1, -1):
+    atual = nivel15
+    for z in range(ZOOM_MAX - 3, ZOOM_MIN - 1, -1):
         pais = {}
-        for (x, y), img in atual.items():
-            pais.setdefault((x // 2, y // 2), []).append((x % 2, y % 2, img))
+        for (x, y), dados in atual.items():
+            pais.setdefault((x // 2, y // 2), []).append((x % 2, y % 2, dados))
         novo = {}
         for (px, py), filhos in pais.items():
             tela = Image.new("RGBA", (512, 512), (0, 0, 0, 0))
-            for dx, dy, img in filhos:
-                tela.paste(img.convert("RGBA"), (dx * 256, dy * 256))
-            novo[(px, py)] = tela.resize((256, 256), Image.LANCZOS)
-            saida_tiles[(z, px, py)] = webp(novo[(px, py)])
+            for dx, dy, dados in filhos:
+                tela.paste(Image.open(io.BytesIO(dados)).convert("RGBA"), (dx * 256, dy * 256))
+            novo[(px, py)] = webp(tela.resize((256, 256), Image.LANCZOS))
+            saida_tiles[(z, px, py)] = novo[(px, py)]
         atual = novo
 
     lons = [p[0] for a in aneis for p in a]
     lats = [p[1] for a in aneis for p in a]
-    nome_arq = "satelite_" + "_".join(sem_acento(n).lower().replace(" ", "-") for n in achados) + ".pmtiles"
+    if len(achados) <= 2:
+        nome_arq = "satelite_" + "_".join(sem_acento(n).lower().replace(" ", "-") for n in achados) + ".pmtiles"
+    else:
+        nome_arq = f"satelite_{len(achados)}-cidades_{time.strftime('%Y-%m-%d')}.pmtiles"
     destino = SAIDA / nome_arq
     with open(destino, "wb") as f:
         w = Writer(f)

@@ -429,7 +429,14 @@ class Empacotador:
         return arvore
 
 
+INCLUIR_SATELITE = False
+
+
 def main():
+    global INCLUIR_SATELITE
+    if "--com-satelite" in sys.argv:
+        INCLUIR_SATELITE = True
+        sys.argv.remove("--com-satelite")
     if len(sys.argv) > 1:
         kmz = Path(sys.argv[1])
     else:
@@ -453,9 +460,12 @@ def main():
     }
     SAIDA.mkdir(exist_ok=True)
     destino = SAIDA / f"monitor-earth_{hoje}.zip"
-    # satélite offline (gerado pelo satelite.bat): entra junto, para baixar um arquivo só no iPhone
-    satelites = sorted(SAIDA.glob("satelite_*.pmtiles"), key=lambda p: p.stat().st_mtime, reverse=True)
-    satelite = satelites[0] if satelites else None
+    # Satélite offline: por padrão fica SEPARADO (arquivo .pmtiles importado uma vez no iPhone),
+    # para o pacote de dados continuar leve. Com --com-satelite ele entra junto no .zip.
+    satelite = None
+    if INCLUIR_SATELITE:
+        satelites = sorted(SAIDA.glob("satelite_*.pmtiles"), key=lambda p: p.stat().st_mtime, reverse=True)
+        satelite = satelites[0] if satelites else None
     if satelite:
         meta["satelite"] = satelite.stem.replace("satelite_", "")
     tamanhos = {}

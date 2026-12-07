@@ -8,6 +8,6 @@ python -c "import PIL, shapefile, pmtiles" 2>nul || (
 )
 set PYTHONIOENCODING=utf-8
 rem Para trocar as cidades, edite a linha abaixo (nomes entre aspas, separados por espaco)
-python satelite.py "Urussanga"
+python satelite.py "Criciuma" "Cocal do Sul" "Urussanga" "Treze de Maio" "Orleans" "Lauro Muller" "Nova Veneza" "Grao-Para" "Ituporanga"
 echo.
 pause
