@@ -34,7 +34,8 @@ SAIDA = PROJETO / "saida"
 CACHE = PROJETO / "satelite_cache"
 
 # Limites municipais (SIRGAS 2000 / UTM 22S). Só é lido, nunca alterado.
-LIMITES = Path(r"C:\Users\caiow\OneDrive\Área de Trabalho\Argiminas\MAPAS\MAPOTECA\limitesmunicipais_poligono_20261022_v1")
+# Caminho relativo: pasta Argiminas > MAPAS > MAPOTECA (o projeto fica em Argiminas > AUTOMAÇÃO > monitor-earth…)
+LIMITES = PROJETO.parents[1] / "MAPAS" / "MAPOTECA" / "limitesmunicipais_poligono_20261022_v1"
 
 WMS = "https://sigsc.sc.gov.br/sigserver/SIGSC/wms"
 CAMADA = "OrtoRGB-Landsat-2012"
