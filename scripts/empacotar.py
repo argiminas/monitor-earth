@@ -453,18 +453,28 @@ def main():
     }
     SAIDA.mkdir(exist_ok=True)
     destino = SAIDA / f"monitor-earth_{hoje}.zip"
+    # satélite offline (gerado pelo satelite.bat): entra junto, para baixar um arquivo só no iPhone
+    satelites = sorted(SAIDA.glob("satelite_*.pmtiles"), key=lambda p: p.stat().st_mtime, reverse=True)
+    satelite = satelites[0] if satelites else None
+    if satelite:
+        meta["satelite"] = satelite.stem.replace("satelite_", "")
     tamanhos = {}
-    with zipfile.ZipFile(destino, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-        z.writestr("pacote.json", json.dumps(meta, ensure_ascii=False, separators=(",", ":")))
-        z.writestr("baloes.json", json.dumps(e.baloes, ensure_ascii=False, separators=(",", ":")))
+    # imagens e satélite SEM compressão (o iPhone lê por pedaços, sem carregar tudo na memória);
+    # só os textos (JSON) são comprimidos
+    with zipfile.ZipFile(destino, "w", zipfile.ZIP_STORED) as z:
+        if satelite:
+            print(f"Incluindo satélite: {satelite.name} ({satelite.stat().st_size / 1e6:.0f} MB)")
+            z.write(satelite, "satelite.pmtiles")
+        z.writestr("pacote.json", json.dumps(meta, ensure_ascii=False, separators=(",", ":")), compress_type=zipfile.ZIP_DEFLATED)
+        z.writestr("baloes.json", json.dumps(e.baloes, ensure_ascii=False, separators=(",", ":")), compress_type=zipfile.ZIP_DEFLATED)
         for cat, feats in e.feicoes.items():
             if feats:
                 z.writestr(f"camadas/{cat}.geojson",
-                           json.dumps({"type": "FeatureCollection", "features": feats}, ensure_ascii=False, separators=(",", ":")))
+                           json.dumps({"type": "FeatureCollection", "features": feats}, ensure_ascii=False, separators=(",", ":")), compress_type=zipfile.ZIP_DEFLATED)
         for caminho, dados in e.imagens.items():
             z.writestr(zipfile.ZipInfo(caminho), dados, compress_type=zipfile.ZIP_STORED)
         for i in z.infolist():
-            cat = i.filename.split("/")[0]
+            cat = i.filename.split("/")[0].replace(".pmtiles", " (satélite)")
             tamanhos[cat] = tamanhos.get(cat, 0) + i.compress_size
 
     print("\nItens por pasta:")

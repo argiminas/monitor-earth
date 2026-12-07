@@ -173,18 +173,57 @@ function caminhoDe(id) {
   return partes.join(' › ');
 }
 
+// ------------------------------------------------------------ leitor de .zip por pedaços
+// Lê só o índice do zip e devolve cada arquivo como um "pedaço" (Blob.slice) do arquivo salvo,
+// sem carregar o pacote inteiro na memória (importante para o satélite de centenas de MB).
+async function abreZip(blob) {
+  const nFim = Math.min(blob.size, 65557);
+  const fim = new DataView(await blob.slice(blob.size - nFim).arrayBuffer());
+  let eocd = -1;
+  for (let i = nFim - 22; i >= 0; i--) if (fim.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw new Error('Este arquivo não é um .zip válido.');
+  const total = fim.getUint16(eocd + 10, true);
+  const tamIndice = fim.getUint32(eocd + 12, true);
+  const posIndice = fim.getUint32(eocd + 16, true);
+  const ind = new DataView(await blob.slice(posIndice, posIndice + tamIndice).arrayBuffer());
+  const dec = new TextDecoder();
+  const entradas = new Map();
+  for (let k = 0, p = 0; k < total; k++) {
+    const nl = ind.getUint16(p + 28, true), el = ind.getUint16(p + 30, true), cl = ind.getUint16(p + 32, true);
+    entradas.set(dec.decode(new Uint8Array(ind.buffer, p + 46, nl)), {
+      metodo: ind.getUint16(p + 10, true), tam: ind.getUint32(p + 20, true), pos: ind.getUint32(p + 42, true),
+    });
+    p += 46 + nl + el + cl;
+  }
+  async function pedaco(nome) {
+    const e = entradas.get(nome);
+    if (!e) return null;
+    const cab = new DataView(await blob.slice(e.pos, e.pos + 30).arrayBuffer());
+    const ini = e.pos + 30 + cab.getUint16(26, true) + cab.getUint16(28, true);
+    const dados = blob.slice(ini, ini + e.tam);
+    if (e.metodo === 0) return dados;
+    if (e.metodo === 8) return new Response(dados.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob();
+    throw new Error('Formato de compressão não suportado.');
+  }
+  return {
+    tem: (nome) => entradas.has(nome),
+    blob: pedaco,
+    texto: async (nome) => (await pedaco(nome))?.text(),
+  };
+}
+
 // ------------------------------------------------------------ carregamento do pacote
 async function carregaPacote(blob, origem) {
   aviso('Abrindo pacote…');
-  zip = await JSZip.loadAsync(blob);
-  pacote = JSON.parse(await zip.file('pacote.json').async('string'));
-  baloes = JSON.parse(await zip.file('baloes.json').async('string'));
+  zip = await abreZip(blob);
+  pacote = JSON.parse(await zip.texto('pacote.json'));
+  baloes = JSON.parse(await zip.texto('baloes.json'));
+  if (zip.tem('satelite.pmtiles')) await ativaSatelite(await zip.blob('satelite.pmtiles'));
   nos.clear(); ligado.clear(); limites.clear();
   // ícones originais do Google Earth (ex.: cores de cada furo de sondagem)
   for (const nome of pacote.icones || []) {
-    const arq = zip.file(`icones/${nome}.png`);
-    if (!arq) continue;
-    const blob = await arq.async('blob');
+    const blob = await zip.blob(`icones/${nome}.png`);
+    if (!blob) continue;
     urlIcone.set(nome, URL.createObjectURL(blob));
     if (!mapa.hasImage(nome)) mapa.addImage(nome, await createImageBitmap(blob));
   }
@@ -193,8 +232,8 @@ async function carregaPacote(blob, origem) {
     defineSub(cat, !!cat.on);
   }
   for (const cat of pacote.camadas) {
-    const arq = zip.file(`camadas/${cat}.geojson`);
-    const gj = arq ? JSON.parse(await arq.async('string')) : { features: [] };
+    const txt = await zip.texto(`camadas/${cat}.geojson`);
+    const gj = txt ? JSON.parse(txt) : { features: [] };
     feicoesCat[cat] = gj.features;
     for (const f of gj.features) {
       const id = f.properties.id;
@@ -226,8 +265,9 @@ async function importaArquivo(arquivo) {
       location.reload();
       return;
     }
-    const teste = await JSZip.loadAsync(arquivo);
-    if (!teste.file('pacote.json')) throw new Error('Este .zip não é um pacote do monitor-earth.');
+    const teste = await abreZip(arquivo);
+    if (!teste.tem('pacote.json')) throw new Error('Este .zip não é um pacote do monitor-earth.');
+    aviso('Salvando pacote no aparelho…');
     await dbGravar('pacote', arquivo);
     try { await navigator.storage?.persist?.(); } catch { /* opcional */ }
     location.reload();
@@ -305,9 +345,9 @@ async function sincronizaDrones() {
     const fonte = 'drone-' + id;
     if (on && !overlaysAtivos.has(id)) {
       overlaysAtivos.set(id, null);
-      const arq = zip.file(r.no.img);
-      if (!arq) continue;
-      const url = URL.createObjectURL(await arq.async('blob'));
+      const img = await zip.blob(r.no.img);
+      if (!img) continue;
+      const url = URL.createObjectURL(new Blob([img], { type: 'image/webp' }));
       if (!ligado.get(id)) { URL.revokeObjectURL(url); overlaysAtivos.delete(id); continue; }
       overlaysAtivos.set(id, url);
       mapa.addSource(fonte, { type: 'image', url, coordinates: r.no.c });
@@ -560,6 +600,7 @@ $('#btn-local').onclick = () => gps.trigger();
 mapa.on('load', async () => {
   aplicaBase();
   try {
+    // satélite importado separado (.pmtiles); se o pacote também trouxer um, o do pacote vale
     const satUrl = new URLSearchParams(location.search).get('satelite');
     const sat = satUrl ? await (await fetch(satUrl)).blob() : await dbLer('satelite');
     if (sat) await ativaSatelite(sat);
