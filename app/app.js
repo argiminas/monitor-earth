@@ -79,11 +79,44 @@ function aplicaBase() {
     if (mapa.getSource(id)) mapa.removeSource(id);
   }
   const b = BASES[baseAtual] || BASES.satelite;
-  const antes = mapa.getStyle().layers.find((l) => l.id !== 'fundo')?.id;
+  const camadas = mapa.getStyle().layers;
+  // ordem: fundo, satélite offline (2012, no aparelho), satélite da internet (mais novo), rótulos, dados.
+  // Com internet aparece a imagem mais nova; sem internet ela falha e aparece a offline por baixo.
+  const antes = camadas.find((l) => /^(cat-|drone-|sel)/.test(l.id))?.id;
   for (const [id, fonte] of Object.entries(b.fontes)) {
     mapa.addSource(id, fonte);
     mapa.addLayer({ id, type: 'raster', source: id }, antes);
   }
+  if (mapa.getLayer('sat-off')) mapa.setLayoutProperty('sat-off', 'visibility', baseAtual === 'satelite' ? 'visible' : 'none');
+}
+
+// ------------------------------------------------------------ satélite offline (arquivo .pmtiles salvo no aparelho)
+class FonteBlob {
+  constructor(blob) { this.blob = blob; }
+  getKey() { return 'satelite'; }
+  async getBytes(offset, length) {
+    return { data: await this.blob.slice(offset, offset + length).arrayBuffer() };
+  }
+}
+let protocolo = null;
+async function ativaSatelite(blob) {
+  if (!protocolo) {
+    protocolo = new pmtiles.Protocol();
+    maplibregl.addProtocol('pmtiles', protocolo.tile);
+  }
+  const arq = new pmtiles.PMTiles(new FonteBlob(blob));
+  protocolo.add(arq);
+  const meta = await arq.getMetadata().catch(() => ({}));
+  const cab = await arq.getHeader();
+  if (mapa.getLayer('sat-off')) mapa.removeLayer('sat-off');
+  if (mapa.getSource('sat-off')) mapa.removeSource('sat-off');
+  mapa.addSource('sat-off', { type: 'raster', url: 'pmtiles://satelite', tileSize: 256 });
+  const antes = mapa.getLayer('base-img') ? 'base-img' : mapa.getStyle().layers.find((l) => /^(cat-|drone-|sel)/.test(l.id))?.id;
+  mapa.addLayer({ id: 'sat-off', type: 'raster', source: 'sat-off', paint: { 'raster-fade-duration': 0 } }, antes);
+  if (baseAtual !== 'satelite') mapa.setLayoutProperty('sat-off', 'visibility', 'none');
+  const lugares = (meta.municipios || []).join(', ') || 'área';
+  $('#info-satelite').textContent = `Satélite offline: ${lugares} · ${(blob.size / 1e6).toFixed(0)} MB`;
+  return cab;
 }
 
 // ------------------------------------------------------------ estado
@@ -184,6 +217,15 @@ async function carregaPacote(blob, origem) {
 async function importaArquivo(arquivo) {
   if (!arquivo) return;
   try {
+    // arquivo de satélite (.pmtiles): começa com o texto "PMTiles"
+    const inicio = new TextDecoder().decode(await arquivo.slice(0, 7).arrayBuffer());
+    if (inicio === 'PMTiles') {
+      aviso('Salvando satélite no aparelho…');
+      await dbGravar('satelite', arquivo);
+      try { await navigator.storage?.persist?.(); } catch { /* opcional */ }
+      location.reload();
+      return;
+    }
     const teste = await JSZip.loadAsync(arquivo);
     if (!teste.file('pacote.json')) throw new Error('Este .zip não é um pacote do monitor-earth.');
     await dbGravar('pacote', arquivo);
@@ -517,6 +559,14 @@ $('#btn-local').onclick = () => gps.trigger();
 // ------------------------------------------------------------ início
 mapa.on('load', async () => {
   aplicaBase();
+  try {
+    const satUrl = new URLSearchParams(location.search).get('satelite');
+    const sat = satUrl ? await (await fetch(satUrl)).blob() : await dbLer('satelite');
+    if (sat) await ativaSatelite(sat);
+  } catch (e) {
+    console.error(e);
+    aviso('Erro ao abrir o satélite offline: ' + e.message, 6000);
+  }
   try {
     const url = new URLSearchParams(location.search).get('pacote');
     let blob = null, origem = '';

@@ -16,3 +16,7 @@ __pycache__/
 
 # guia interno (fica só no Google Drive)
 GUIA*.md
+
+# cache do download de satélite (grande)
+satelite_cache/
+*.pmtiles

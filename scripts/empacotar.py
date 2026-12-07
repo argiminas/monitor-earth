@@ -9,6 +9,7 @@ Sem argumento, usa o .kmz mais recente da pasta do projeto.
 
 O KMZ original NUNCA é alterado: ele só é lido.
 """
+import colorsys
 import datetime
 import html
 import io
@@ -40,6 +41,10 @@ CATEGORIAS = [
     ("SONDAGENS", "SONDAGEM", False),
     ("DRONES", "DRONES", False),
 ]
+
+# cores das bolinhas dos furos (ícone laranja e ícone lilás/roxo do Google Earth)
+COR_LARANJA = "#ffd400"  # amarelo
+COR_ROXO = "#e53935"     # vermelho
 
 WEBP_QUALIDADE = 80
 DRONE_LADO_MAX = 4096  # px; maior lado da ortofoto no pacote
@@ -300,11 +305,33 @@ class Empacotador:
         self.baloes = {}
         self.imagens = {}   # caminho no pacote -> bytes
         self.prox_id = 0
+        self._cores = {}
         self.contagem = {}
 
     def novo_id(self):
         self.prox_id += 1
         return self.prox_id
+
+    def cor_do_icone(self, href):
+        """Cor da bolinha conforme a cor do ícone no Google Earth.
+        Pedido do usuário: ícone laranja -> amarelo; ícone lilás/roxo -> vermelho."""
+        if href not in self.kmz.namelist():
+            return None
+        if href not in self._cores:
+            im = Image.open(io.BytesIO(self.kmz.read(href))).convert("RGBA")
+            matizes = []
+            for r, g, b, a in im.getdata():
+                if a < 128:
+                    continue
+                h, s, v = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
+                if s > 0.35 and v > 0.25:
+                    matizes.append(h * 360)
+            cor = None
+            if matizes:
+                h = sorted(matizes)[len(matizes) // 2]
+                cor = COR_ROXO if 250 <= h <= 330 else COR_LARANJA
+            self._cores[href] = cor
+        return self._cores[href]
 
     def icone(self, href):
         """Copia o ícone do KMZ (ex.: files/Layer0_Symbol_xxx.png) para o pacote; devolve o nome."""
@@ -333,10 +360,11 @@ class Empacotador:
         nome = limpa(pm.findtext(KML + "name"))
         est = resolve_estilo(pm, self.estilos, self.mapas)
         href = est.pop("_icone", None)
+        est.pop("tam", None)
         if href and gs[0]["type"].endswith("Point"):
-            nome_ic = self.icone(href)
-            if nome_ic:
-                est["ic"] = nome_ic
+            cor = self.cor_do_icone(href)
+            if cor:
+                est["ponto"] = cor
         for g in gs:
             props = {"id": fid, "n": nome, **est}
             self.feicoes[cat].append({"type": "Feature", "geometry": g, "properties": props})
