@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>monitor-earth</title>
+<meta name="theme-color" content="#0f1720">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="monitor-earth">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icones/icone-180.png">
+<link rel="icon" href="icones/icone-192.png">
+<link rel="stylesheet" href="vendor/maplibre-gl.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="mapa"></div>
+
+<!-- botões flutuantes -->
+<div class="topo">
+  <button id="btn-camadas" class="botao" aria-label="Camadas">
+    <svg viewBox="0 0 24 24"><path d="M12 3 2 8l10 5 10-5-10-5Z"/><path d="m2 13 10 5 10-5"/><path d="m2 18 10 5 10-5" opacity=".5"/></svg>
+    <span>Camadas</span>
+  </button>
+</div>
+<div class="lado">
+  <button id="btn-base" class="botao redondo" aria-label="Trocar mapa base" title="Satélite / Mapa">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+  </button>
+  <button id="btn-local" class="botao redondo" aria-label="Minha localização">
+    <svg viewBox="0 0 24 24"><path d="m3 11 18-8-8 18-2-8-8-2Z"/></svg>
+  </button>
+</div>
+
+<!-- painel de camadas (igual ao "Lugares" do Google Earth) -->
+<aside id="painel" class="painel" aria-hidden="true">
+  <header>
+    <div>
+      <h1>monitor<b>-earth</b></h1>
+      <p id="info-pacote">Nenhum pacote carregado</p>
+    </div>
+    <button class="fechar" data-fecha="painel" aria-label="Fechar">✕</button>
+  </header>
+  <div class="busca">
+    <input id="busca" type="search" placeholder="Buscar furo, processo, terreno…" autocomplete="off">
+  </div>
+  <div id="arvore" class="arvore"></div>
+  <div id="resultados" class="arvore" hidden></div>
+  <footer>
+    <label class="botao-sec">
+      <input id="arquivo" type="file" accept=".zip,application/zip" hidden>
+      Importar pacote (.zip)
+    </label>
+  </footer>
+</aside>
+
+<!-- balão de informações -->
+<section id="balao" class="balao" aria-hidden="true">
+  <div class="alca"></div>
+  <header>
+    <div>
+      <span id="balao-caminho" class="caminho"></span>
+      <h2 id="balao-titulo"></h2>
+    </div>
+    <button class="fechar" data-fecha="balao" aria-label="Fechar">✕</button>
+  </header>
+  <div id="balao-corpo" class="corpo"></div>
+</section>
+
+<div id="aviso" class="aviso" hidden></div>
+<div id="vazio" class="vazio" hidden>
+  <div>
+    <h2>Bem-vindo ao monitor-earth</h2>
+    <p>Importe o pacote gerado no computador (<code>monitor-earth_AAAA-MM-DD.zip</code>). Ele fica salvo no aparelho e funciona sem internet.</p>
+    <label class="botao-pri">
+      <input id="arquivo2" type="file" accept=".zip,application/zip" hidden>
+      Importar pacote
+    </label>
+  </div>
+</div>
+
+<script src="vendor/maplibre-gl.js"></script>
+<script src="vendor/jszip.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

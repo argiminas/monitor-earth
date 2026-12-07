@@ -1,0 +1,15 @@
+# DADOS DA ARGIMINAS NUNCA VÃO PARA O GITHUB (o repositório é público)
+*.kmz
+*.kml
+*.zip
+*.shp
+*.tif
+*.tiff
+*.xlsx
+*.xls
+*.csv
+saida/
+
+# configurações locais
+.claude/
+__pycache__/
