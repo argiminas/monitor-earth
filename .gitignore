@@ -13,3 +13,6 @@ saida/
 # configurações locais
 .claude/
 __pycache__/
+
+# guia interno (fica só no Google Drive)
+GUIA*.md

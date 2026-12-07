@@ -96,6 +96,7 @@ const caixa = (bbox, c) => { bbox[0] = Math.min(bbox[0], c[0]); bbox[1] = Math.m
 const limites = new Map();  // id -> bbox
 const feicoesCat = {};      // cat -> features
 const overlaysAtivos = new Map(); // id -> url do blob
+const urlIcone = new Map();       // nome do ícone -> url do blob (para a lista de camadas)
 let camadasClicaveis = [];
 
 function percorreCoords(g, f) {
@@ -146,6 +147,14 @@ async function carregaPacote(blob, origem) {
   pacote = JSON.parse(await zip.file('pacote.json').async('string'));
   baloes = JSON.parse(await zip.file('baloes.json').async('string'));
   nos.clear(); ligado.clear(); limites.clear();
+  // ícones originais do Google Earth (ex.: cores de cada furo de sondagem)
+  for (const nome of pacote.icones || []) {
+    const arq = zip.file(`icones/${nome}.png`);
+    if (!arq) continue;
+    const blob = await arq.async('blob');
+    urlIcone.set(nome, URL.createObjectURL(blob));
+    if (!mapa.hasImage(nome)) mapa.addImage(nome, await createImageBitmap(blob));
+  }
   for (const cat of pacote.arvore) {
     indexa(cat, null, cat.cat);
     defineSub(cat, !!cat.on);
@@ -202,7 +211,13 @@ function montaCamadas() {
       filter: ['any', LINHA, ['all', POLIG, ['get', 'temContorno']]],
       paint: { 'line-color': ['get', 'linha'], 'line-opacity': ['get', 'linhaOp'],
         'line-width': ['interpolate', ['linear'], ['zoom'], 8, ['*', ['get', 'espessura'], 0.7], 15, ['get', 'espessura']] } });
-    grupos.pontos.push({ id: src + '-ponto', type: 'circle', source: src, filter: PONTO,
+    grupos.pontos.push({ id: src + '-icone', type: 'symbol', source: src, filter: ['all', PONTO, ['has', 'ic']],
+      layout: { 'icon-image': ['get', 'ic'], 'icon-allow-overlap': true, 'icon-ignore-placement': true,
+        'icon-size': ['interpolate', ['linear'], ['zoom'],
+          9, ['*', 0.35, ['coalesce', ['get', 'tam'], 1]],
+          14, ['*', 0.65, ['coalesce', ['get', 'tam'], 1]],
+          18, ['*', 0.95, ['coalesce', ['get', 'tam'], 1]]] } });
+    grupos.pontos.push({ id: src + '-ponto', type: 'circle', source: src, filter: ['all', PONTO, ['!', ['has', 'ic']]],
       paint: { 'circle-color': ['get', 'ponto'], 'circle-stroke-color': '#ffffff',
         'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 2.5, 14, 4.5, 18, 7],
         'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9, 0.5, 15, 1.5] } });
@@ -210,7 +225,7 @@ function montaCamadas() {
       layout: { 'text-field': ['get', 'n'], 'text-font': ['Noto Sans Regular'], 'text-size': 12,
         'text-offset': [0, 1.1], 'text-anchor': 'top', 'text-optional': true },
       paint: { 'text-color': '#ffffff', 'text-halo-color': 'rgba(0,0,0,.85)', 'text-halo-width': 1.4 } });
-    camadasClicaveis.push(src + '-ponto', src + '-linha', src + '-toque');
+    camadasClicaveis.push(src + '-icone', src + '-ponto', src + '-linha', src + '-toque');
   }
   for (const g of ['preench', 'contorno', 'pontos', 'rotulos']) {
     for (const c of grupos[g]) if (!mapa.getLayer(c.id)) mapa.addLayer(c);
@@ -298,6 +313,7 @@ function iconeDe(no) {
   if (no.t === 'f') return ICONES.pasta;
   if (no.t === 'o') return ICONES.drone;
   const p = corDe(no.id);
+  if (no.g === 'ponto' && p?.ic && urlIcone.has(p.ic)) return `<img src="${urlIcone.get(p.ic)}" alt="" style="width:18px;height:18px">`;
   if (no.g === 'ponto') return `<i style="background:${p?.ponto || '#ffd400'}"></i>`;
   if (no.g === 'linha') return ICONES.linha;
   return `<u style="border-color:${p?.linha || '#fff'};background:${p?.temPreench ? p.preench + '55' : 'transparent'}"></u>`;
@@ -458,7 +474,7 @@ mapa.on('click', (e) => {
   const achados = mapa.queryRenderedFeatures([[e.point.x - t, e.point.y - t], [e.point.x + t, e.point.y + t]], { layers: ativos });
   if (!achados.length) return fechaBalao();
   // prioridade: ponto > linha > menor polígono
-  const peso = (f) => (f.layer.id.endsWith('-ponto') ? 0 : f.layer.id.endsWith('-linha') ? 1 : 2);
+  const peso = (f) => (/-(ponto|icone)$/.test(f.layer.id) ? 0 : f.layer.id.endsWith('-linha') ? 1 : 2);
   achados.sort((a, b) => peso(a) - peso(b) || area(limites.get(a.properties.id) || [0, 0, 1, 1]) - area(limites.get(b.properties.id) || [0, 0, 1, 1]));
   abreBalao(achados[0].properties.id);
 });

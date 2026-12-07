@@ -111,8 +111,21 @@ def resolve_estilo(pm, estilos, mapas):
         if (ps.findtext(KML + "outline") or "1").strip() == "0":
             s["temContorno"] = False
     ic = st.find(KML + "IconStyle")
-    if ic is not None and ic.findtext(KML + "color"):
-        s["ponto"], _ = kml_cor(ic.findtext(KML + "color"))
+    if ic is not None:
+        if ic.findtext(KML + "color"):
+            s["ponto"], _ = kml_cor(ic.findtext(KML + "color"))
+        href = (ic.findtext(f"{KML}Icon/{KML}href") or "").strip()
+        if href:
+            s["_icone"] = href
+            try:
+                s["tam"] = round(float(ic.findtext(KML + "scale") or 1), 2)
+            except ValueError:
+                s["tam"] = 1
+            # ícones padrão do Google (alfinetes): usa a cor do nome
+            m = re.search(r"/(ylw|red|grn|blue|wht|ltblu|pink|purple|orange)[-_]", href)
+            if m and not ic.findtext(KML + "color"):
+                s["ponto"] = {"ylw": "#ffd400", "red": "#e53935", "grn": "#43a047", "blue": "#1e88e5", "wht": "#ffffff",
+                              "ltblu": "#4fc3f7", "pink": "#f06292", "purple": "#8e24aa", "orange": "#fb8c00"}[m.group(1)]
     return s
 
 
@@ -293,6 +306,19 @@ class Empacotador:
         self.prox_id += 1
         return self.prox_id
 
+    def icone(self, href):
+        """Copia o ícone do KMZ (ex.: files/Layer0_Symbol_xxx.png) para o pacote; devolve o nome."""
+        if href not in self.kmz.namelist():
+            return None  # ícone da internet (alfinete do Google): o app desenha um círculo colorido
+        nome = re.sub(r"[^A-Za-z0-9_.-]", "_", href.rsplit("/", 1)[-1].rsplit(".", 1)[0])
+        caminho = f"icones/{nome}.png"
+        if caminho not in self.imagens:
+            im = Image.open(io.BytesIO(self.kmz.read(href))).convert("RGBA")
+            buf = io.BytesIO()
+            im.save(buf, "PNG", optimize=True)
+            self.imagens[caminho] = buf.getvalue()
+        return nome
+
     def pasta_raiz(self):
         for f in self.root.iter(KML + "Folder"):
             if normaliza(f.findtext(KML + "name")) == "MEUS LUGARES":
@@ -306,6 +332,11 @@ class Empacotador:
         fid = self.novo_id()
         nome = limpa(pm.findtext(KML + "name"))
         est = resolve_estilo(pm, self.estilos, self.mapas)
+        href = est.pop("_icone", None)
+        if href and gs[0]["type"].endswith("Point"):
+            nome_ic = self.icone(href)
+            if nome_ic:
+                est["ic"] = nome_ic
         for g in gs:
             props = {"id": fid, "n": nome, **est}
             self.feicoes[cat].append({"type": "Feature", "geometry": g, "properties": props})
@@ -390,6 +421,7 @@ def main():
         "origem": kmz.name,
         "arvore": arvore,
         "camadas": [c for c in e.feicoes if e.feicoes[c]],
+        "icones": sorted(c.split("/")[1].rsplit(".", 1)[0] for c in e.imagens if c.startswith("icones/")),
     }
     SAIDA.mkdir(exist_ok=True)
     destino = SAIDA / f"monitor-earth_{hoje}.zip"
