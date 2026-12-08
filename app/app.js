@@ -31,6 +31,23 @@ async function dbGravar(chave, valor) {
     tx.onerror = () => erro(tx.error);
   });
 }
+async function dbChaves() {
+  const db = await abreDB();
+  return new Promise((ok, erro) => {
+    const q = db.transaction(DB_LOJA).objectStore(DB_LOJA).getAllKeys();
+    q.onsuccess = () => ok(q.result);
+    q.onerror = () => erro(q.error);
+  });
+}
+async function dbApagar(chave) {
+  const db = await abreDB();
+  return new Promise((ok, erro) => {
+    const tx = db.transaction(DB_LOJA, 'readwrite');
+    tx.objectStore(DB_LOJA).delete(chave);
+    tx.oncomplete = () => ok();
+    tx.onerror = () => erro(tx.error);
+  });
+}
 function lerPref(k, padrao) { try { return localStorage.getItem(k) ?? padrao; } catch { return padrao; } }
 function gravarPref(k, v) { try { localStorage.setItem(k, v); } catch { /* sem armazenamento */ } }
 
@@ -39,10 +56,10 @@ const BASES = {
   satelite: {
     nome: 'Satélite',
     fontes: {
-      'base-img': { type: 'raster', tileSize: 256, maxzoom: 19,
+      'base-img': { type: 'raster', tileSize: 256, maxzoom: 17,
         tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
         attribution: 'Imagem © Esri, Maxar, Earthstar Geographics' },
-      'base-rot': { type: 'raster', tileSize: 256, maxzoom: 19,
+      'base-rot': { type: 'raster', tileSize: 256, maxzoom: 17,
         tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'] },
     },
   },
@@ -87,36 +104,65 @@ function aplicaBase() {
     mapa.addSource(id, fonte);
     mapa.addLayer({ id, type: 'raster', source: id }, antes);
   }
-  if (mapa.getLayer('sat-off')) mapa.setLayoutProperty('sat-off', 'visibility', baseAtual === 'satelite' ? 'visible' : 'none');
+  for (const s of satelites) mapa.setLayoutProperty(s.camada, 'visibility', baseAtual === 'satelite' ? 'visible' : 'none');
 }
 
-// ------------------------------------------------------------ satélite offline (arquivo .pmtiles salvo no aparelho)
+// ------------------------------------------------------------ satélites offline (arquivos .pmtiles salvos no aparelho)
+// Pode haver vários (ex.: 9 cidades de SC, outras 3 cidades, Altamira); cada um é importado uma vez.
 class FonteBlob {
-  constructor(blob) { this.blob = blob; }
-  getKey() { return 'satelite'; }
+  constructor(blob, chave) { this.blob = blob; this.chave = chave; }
+  getKey() { return this.chave; }
   async getBytes(offset, length) {
     return { data: await this.blob.slice(offset, offset + length).arrayBuffer() };
   }
 }
 let protocolo = null;
-async function ativaSatelite(blob) {
+const satelites = []; // {chave no aparelho, nome, mb, camada}
+async function metaSatelite(blob) {
+  const m = await new pmtiles.PMTiles(new FonteBlob(blob, 'meta')).getMetadata().catch(() => ({}));
+  return { nome: (m.municipios || []).join(', ') || 'área', fonte: m.fonte || '' };
+}
+async function ativaSatelite(blob, chaveDB) {
   if (!protocolo) {
     protocolo = new pmtiles.Protocol();
     maplibregl.addProtocol('pmtiles', protocolo.tile);
   }
-  const arq = new pmtiles.PMTiles(new FonteBlob(blob));
+  const k = 's' + satelites.length;
+  const arq = new pmtiles.PMTiles(new FonteBlob(blob, k));
   protocolo.add(arq);
-  const meta = await arq.getMetadata().catch(() => ({}));
-  const cab = await arq.getHeader();
-  if (mapa.getLayer('sat-off')) mapa.removeLayer('sat-off');
-  if (mapa.getSource('sat-off')) mapa.removeSource('sat-off');
-  mapa.addSource('sat-off', { type: 'raster', url: 'pmtiles://satelite', tileSize: 256 });
+  await arq.getHeader();
+  const meta = await metaSatelite(blob);
+  const camada = 'sat-off-' + k;
+  mapa.addSource(camada, { type: 'raster', url: 'pmtiles://' + k, tileSize: 256 });
   const antes = mapa.getLayer('base-img') ? 'base-img' : mapa.getStyle().layers.find((l) => /^(cat-|drone-|sel)/.test(l.id))?.id;
-  mapa.addLayer({ id: 'sat-off', type: 'raster', source: 'sat-off', paint: { 'raster-fade-duration': 0 } }, antes);
-  if (baseAtual !== 'satelite') mapa.setLayoutProperty('sat-off', 'visibility', 'none');
-  const lugares = (meta.municipios || []).join(', ') || 'área';
-  $('#info-satelite').textContent = `Satélite offline: ${lugares} · ${(blob.size / 1e6).toFixed(0)} MB`;
-  return cab;
+  mapa.addLayer({ id: camada, type: 'raster', source: camada, paint: { 'raster-fade-duration': 0 } }, antes);
+  if (baseAtual !== 'satelite') mapa.setLayoutProperty(camada, 'visibility', 'none');
+  satelites.push({ chave: chaveDB, nome: meta.nome, fonte: meta.fonte, mb: blob.size / 1e6, camada });
+  mostraSatelites();
+}
+function mostraSatelites() {
+  const el = $('#info-satelite');
+  el.innerHTML = '';
+  if (!satelites.length) { el.textContent = 'Satélite offline: nenhum'; return; }
+  for (const s of satelites) {
+    const linha = document.createElement('div');
+    linha.className = 'sat';
+    linha.innerHTML = '<span></span>';
+    linha.querySelector('span').textContent = `Satélite offline: ${s.nome} · ${s.mb.toFixed(0)} MB`;
+    if (s.chave) {
+      const b = document.createElement('button');
+      b.className = 'apagar-sat';
+      b.textContent = '✕';
+      b.title = 'Apagar do aparelho';
+      b.onclick = async () => {
+        if (!confirm(`Apagar o satélite offline "${s.nome}" deste aparelho?\nPara ter de novo, é só importar o arquivo outra vez.`)) return;
+        await dbApagar(s.chave);
+        location.reload();
+      };
+      linha.appendChild(b);
+    }
+    el.appendChild(linha);
+  }
 }
 
 // ------------------------------------------------------------ estado
@@ -238,12 +284,15 @@ async function carregaPacote(blob, origem) {
     for (const f of gj.features) {
       const id = f.properties.id;
       propsPorId.set(id, f.properties);
+      (geomPorId.get(id) || geomPorId.set(id, []).get(id)).push(f.geometry);
       const b =limites.get(id) || [Infinity, Infinity, -Infinity, -Infinity];
       percorreCoords(f.geometry, (c) => caixa(b, c));
       limites.set(id, b);
     }
   }
   montaCamadas();
+  sobeCamadas();
+  montaNoPontos();
   desenhaArvore();
   atualizaMapa();
   const data = (pacote.gerado || '').slice(0, 10).split('-').reverse().join('/');
@@ -260,7 +309,14 @@ async function importaArquivo(arquivo) {
     const inicio = new TextDecoder().decode(await arquivo.slice(0, 7).arrayBuffer());
     if (inicio === 'PMTiles') {
       aviso('Salvando satélite no aparelho…');
-      await dbGravar('satelite', arquivo);
+      // o mesmo satélite importado de novo substitui o anterior; áreas diferentes ficam todas
+      const novo = await metaSatelite(arquivo);
+      for (const k of await dbChaves()) {
+        if (k !== 'satelite' && !String(k).startsWith('sat:')) continue;
+        const velho = await dbLer(k);
+        if (velho && (await metaSatelite(velho)).nome === novo.nome) await dbApagar(k);
+      }
+      await dbGravar('sat:' + Date.now(), arquivo);
       try { await navigator.storage?.persist?.(); } catch { /* opcional */ }
       location.reload();
       return;
@@ -277,6 +333,7 @@ async function importaArquivo(arquivo) {
 }
 
 // ------------------------------------------------------------ camadas do mapa
+const COR_CAT = { ANM: '#e53935', LAO: '#ffd400', TERRENOS: '#ffffff' };
 function montaCamadas() {
   const POLIG = ['in', ['geometry-type'], ['literal', ['Polygon', 'MultiPolygon']]];
   const LINHA = ['in', ['geometry-type'], ['literal', ['LineString', 'MultiLineString']]];
@@ -285,29 +342,43 @@ function montaCamadas() {
   camadasClicaveis = [];
   for (const cat of pacote.camadas) {
     const src = 'cat-' + cat;
+    const cor = COR_CAT[cat];
     if (!mapa.getSource(src)) mapa.addSource(src, { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, tolerance: 0.2 });
     grupos.preench.push({ id: src + '-toque', type: 'fill', source: src, filter: POLIG, paint: { 'fill-opacity': 0 } });
-    grupos.preench.push({ id: src + '-preench', type: 'fill', source: src, filter: ['all', POLIG, ['get', 'temPreench']],
-      paint: { 'fill-color': ['get', 'preench'], 'fill-opacity': ['get', 'preenchOp'] } });
-    grupos.contorno.push({ id: src + '-linha', type: 'line', source: src,
-      filter: ['any', LINHA, ['all', POLIG, ['get', 'temContorno']]],
-      paint: { 'line-color': ['get', 'linha'], 'line-opacity': ['get', 'linhaOp'],
-        'line-width': ['interpolate', ['linear'], ['zoom'], 8, ['*', ['get', 'espessura'], 0.7], 15, ['get', 'espessura']] } });
-    grupos.pontos.push({ id: src + '-icone', type: 'symbol', source: src, filter: ['all', PONTO, ['has', 'ic']],
-      layout: { 'icon-image': ['get', 'ic'], 'icon-allow-overlap': true, 'icon-ignore-placement': true,
-        'icon-size': ['interpolate', ['linear'], ['zoom'],
-          9, ['*', 0.35, ['coalesce', ['get', 'tam'], 1]],
-          14, ['*', 0.65, ['coalesce', ['get', 'tam'], 1]],
-          18, ['*', 0.95, ['coalesce', ['get', 'tam'], 1]]] } });
-    grupos.pontos.push({ id: src + '-ponto', type: 'circle', source: src, filter: ['all', PONTO, ['!', ['has', 'ic']]],
-      paint: { 'circle-color': ['get', 'ponto'], 'circle-stroke-color': '#ffffff',
-        'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 2.5, 14, 4.5, 18, 7],
-        'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9, 0.5, 15, 1.5] } });
+    if (cor) {
+      // ANM, LAO e TERRENOS: polígonos só com a linha na cor da pasta (fundo transparente), pontos vazados
+      grupos.contorno.push({ id: src + '-linha', type: 'line', source: src, filter: ['any', LINHA, POLIG],
+        paint: { 'line-color': ['case', POLIG, cor, ['get', 'linha']], 'line-opacity': ['case', POLIG, 1, ['get', 'linhaOp']],
+          'line-width': ['interpolate', ['linear'], ['zoom'], 8, 1.4, 15, 2.6] } });
+      grupos.pontos.push({ id: src + '-ponto', type: 'circle', source: src, filter: PONTO,
+        paint: { 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': cor,
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 3, 14, 5.5, 18, 8],
+          'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9, 1.5, 15, 2.5] } });
+      camadasClicaveis.push(src + '-ponto', src + '-linha', src + '-toque');
+    } else {
+      grupos.preench.push({ id: src + '-preench', type: 'fill', source: src, filter: ['all', POLIG, ['get', 'temPreench']],
+        paint: { 'fill-color': ['get', 'preench'], 'fill-opacity': ['get', 'preenchOp'] } });
+      grupos.contorno.push({ id: src + '-linha', type: 'line', source: src,
+        filter: ['any', LINHA, ['all', POLIG, ['get', 'temContorno']]],
+        paint: { 'line-color': ['get', 'linha'], 'line-opacity': ['get', 'linhaOp'],
+          'line-width': ['interpolate', ['linear'], ['zoom'], 8, ['*', ['get', 'espessura'], 0.7], 15, ['get', 'espessura']] } });
+      grupos.pontos.push({ id: src + '-icone', type: 'symbol', source: src, filter: ['all', PONTO, ['has', 'ic']],
+        layout: { 'icon-image': ['get', 'ic'], 'icon-allow-overlap': true, 'icon-ignore-placement': true,
+          'icon-size': ['interpolate', ['linear'], ['zoom'],
+            9, ['*', 0.35, ['coalesce', ['get', 'tam'], 1]],
+            14, ['*', 0.65, ['coalesce', ['get', 'tam'], 1]],
+            18, ['*', 0.95, ['coalesce', ['get', 'tam'], 1]]] } });
+      // SONDAGENS: ícone laranja do Google Earth = amarelo, roxo = vermelho (o empacotador converte sempre)
+      grupos.pontos.push({ id: src + '-ponto', type: 'circle', source: src, filter: ['all', PONTO, ['!', ['has', 'ic']]],
+        paint: { 'circle-color': ['get', 'ponto'], 'circle-stroke-color': '#ffffff',
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 2.5, 14, 4.5, 18, 7],
+          'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9, 0.5, 15, 1.5] } });
+      camadasClicaveis.push(src + '-icone', src + '-ponto', src + '-linha', src + '-toque');
+    }
     grupos.rotulos.push({ id: src + '-rotulo', type: 'symbol', source: src, filter: PONTO, minzoom: 15,
       layout: { 'text-field': ['get', 'n'], 'text-font': ['Noto Sans Regular'], 'text-size': 12,
         'text-offset': [0, 1.1], 'text-anchor': 'top', 'text-optional': true },
       paint: { 'text-color': '#ffffff', 'text-halo-color': 'rgba(0,0,0,.85)', 'text-halo-width': 1.4 } });
-    camadasClicaveis.push(src + '-icone', src + '-ponto', src + '-linha', src + '-toque');
   }
   for (const g of ['preench', 'contorno', 'pontos', 'rotulos']) {
     for (const c of grupos[g]) if (!mapa.getLayer(c.id)) mapa.addLayer(c);
@@ -330,7 +401,8 @@ function atualizaMapa() {
   agendado = true;
   requestAnimationFrame(() => {
     agendado = false;
-    for (const cat of pacote.camadas) {
+    atualizaPontos();
+    for (const cat of pacote?.camadas || []) {
       const feats = feicoesCat[cat].filter((f) => ligado.get(f.properties.id));
       mapa.getSource('cat-' + cat)?.setData({ type: 'FeatureCollection', features: feats });
     }
@@ -338,29 +410,55 @@ function atualizaMapa() {
   });
 }
 
-async function sincronizaDrones() {
+// Drones: as fotos são grandes (até 4096 px). Ligar todos de uma vez estoura a memória do iPhone
+// e o app reinicia. Por isso só ficam carregados os drones ligados que estão na tela, no máximo
+// MAX_DRONES (os mais perto do centro). Ao mover o mapa, troca sozinho.
+const MAX_DRONES = 4;
+let dronesDesejados = new Set();
+let avisoDrones = '';
+function escolheDrones() {
+  const t = mapa.getBounds(), c = mapa.getCenter();
+  const cand = [];
   for (const [id, r] of nos) {
-    if (r.no.t !== 'o') continue;
-    const on = !!ligado.get(id);
+    if (r.no.t !== 'o' || !ligado.get(id)) continue;
+    const l = limites.get(id);
+    if (!l || l[2] < t.getWest() || l[0] > t.getEast() || l[3] < t.getSouth() || l[1] > t.getNorth()) continue;
+    cand.push({ id, d: Math.hypot((l[0] + l[2]) / 2 - c.lng, (l[1] + l[3]) / 2 - c.lat) });
+  }
+  cand.sort((a, b) => a.d - b.d);
+  const txt = cand.length > MAX_DRONES
+    ? `Mostrando ${MAX_DRONES} de ${cand.length} drones nesta área (os mais perto do centro). Aproxime para ver os outros.` : '';
+  if (txt && txt !== avisoDrones) aviso(txt, 4000);
+  avisoDrones = txt;
+  return new Set(cand.slice(0, MAX_DRONES).map((x) => x.id));
+}
+
+async function sincronizaDrones() {
+  if (!zip) return;
+  dronesDesejados = escolheDrones();
+  for (const [id, url] of [...overlaysAtivos]) {
+    if (dronesDesejados.has(id)) continue;
+    overlaysAtivos.delete(id);
     const fonte = 'drone-' + id;
-    if (on && !overlaysAtivos.has(id)) {
-      overlaysAtivos.set(id, null);
-      const img = await zip.blob(r.no.img);
-      if (!img) continue;
-      const url = URL.createObjectURL(new Blob([img], { type: 'image/webp' }));
-      if (!ligado.get(id)) { URL.revokeObjectURL(url); overlaysAtivos.delete(id); continue; }
-      overlaysAtivos.set(id, url);
-      mapa.addSource(fonte, { type: 'image', url, coordinates: r.no.c });
-      mapa.addLayer({ id: fonte, type: 'raster', source: fonte, paint: { 'raster-fade-duration': 0 } }, primeiraCamadaVetor());
-    } else if (!on && overlaysAtivos.has(id)) {
-      const url = overlaysAtivos.get(id);
-      overlaysAtivos.delete(id);
-      if (mapa.getLayer(fonte)) mapa.removeLayer(fonte);
-      if (mapa.getSource(fonte)) mapa.removeSource(fonte);
-      if (url) URL.revokeObjectURL(url);
-    }
+    if (mapa.getLayer(fonte)) mapa.removeLayer(fonte);
+    if (mapa.getSource(fonte)) mapa.removeSource(fonte);
+    if (url) URL.revokeObjectURL(url);
+  }
+  for (const id of dronesDesejados) {
+    if (overlaysAtivos.has(id)) continue;
+    const r = nos.get(id);
+    overlaysAtivos.set(id, null);
+    const img = await zip.blob(r.no.img);
+    const fonte = 'drone-' + id;
+    if (mapa.getSource(fonte)) continue;
+    if (!dronesDesejados.has(id) || !overlaysAtivos.has(id) || !img) { overlaysAtivos.delete(id); continue; }
+    const url = URL.createObjectURL(new Blob([img], { type: 'image/webp' }));
+    overlaysAtivos.set(id, url);
+    mapa.addSource(fonte, { type: 'image', url, coordinates: r.no.c });
+    mapa.addLayer({ id: fonte, type: 'raster', source: fonte, paint: { 'raster-fade-duration': 0 } }, primeiraCamadaVetor());
   }
 }
+mapa.on('moveend', () => { if (pacote) sincronizaDrones(); });
 
 function enquadra(b, maxZoom = 17) {
   if (!b || !isFinite(b[0])) return;
@@ -386,15 +484,21 @@ const ICONES = {
   drone: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 16 5-5 4 4 3-3 6 6"/></svg>',
   linha: '<svg viewBox="0 0 24 24"><path d="M4 18 10 8l5 6 5-9"/></svg>',
   seta: '<svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>',
+  pino: '<svg viewBox="0 0 24 24" style="color:#1e88e5"><path d="M12 22s-7-6.5-7-12a7 7 0 0 1 14 0c0 5.5-7 12-7 12Z" fill="#1e88e5" stroke="#fff" stroke-width="1.5"/><circle cx="12" cy="10" r="2.6" fill="#fff" stroke="none"/></svg>',
 };
 
 const propsPorId = new Map();
+const geomPorId = new Map();
 function corDe(id) { return propsPorId.get(id) || null; }
 
 function iconeDe(no) {
   if (no.t === 'f') return ICONES.pasta;
   if (no.t === 'o') return ICONES.drone;
   const p = corDe(no.id);
+  const cor = COR_CAT[nos.get(no.id)?.cat];
+  if (nos.get(no.id)?.cat === 'PONTOS') return ICONES.pino;
+  if (cor && no.g === 'ponto') return `<i style="background:transparent;border:2px solid ${cor}"></i>`;
+  if (cor && no.g === 'area') return `<u style="border-color:${cor};background:transparent"></u>`;
   if (no.g === 'ponto' && p?.ic && urlIcone.has(p.ic)) return `<img src="${urlIcone.get(p.ic)}" alt="" style="width:18px;height:18px">`;
   if (no.g === 'ponto') return `<i style="background:${p?.ponto || '#ffd400'}"></i>`;
   if (no.g === 'linha') return ICONES.linha;
@@ -435,7 +539,7 @@ function desenhaArvore() {
       }
     }
   };
-  pacote.arvore.forEach((c) => add(c, 0));
+  arvoreTotal().forEach((c) => add(c, 0));
 }
 
 function atualizaMarcas() {
@@ -505,6 +609,7 @@ function busca(txt) {
 
 // ------------------------------------------------------------ balão
 function abreBalao(id) {
+  if (id < 0) return abreBalaoPonto(id);
   const r = nos.get(id);
   if (!r) return;
   $('#balao-titulo').textContent = r.no.n;
@@ -518,7 +623,9 @@ function abreBalao(id) {
     const [lon, lat] = pt.geometry.coordinates;
     const c = document.createElement('div');
     c.className = 'coord';
-    c.textContent = `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
+    c.innerHTML = '<span></span><span></span>';
+    c.firstChild.textContent = `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
+    c.lastChild.textContent = textoUTM(lon, lat);
     corpo.appendChild(c);
   }
   if (b.t) { const p = document.createElement('p'); p.textContent = b.t; corpo.appendChild(p); }
@@ -550,16 +657,374 @@ function fechaBalao() {
 
 function area(b) { return (b[2] - b[0]) * (b[3] - b[1]); }
 mapa.on('click', (e) => {
-  if (!pacote) return;
-  const ativos = camadasClicaveis.filter((l) => mapa.getLayer(l));
+  if (ferramenta === 'ponto') { setFerramenta(null); return criaPonto([e.lngLat.lng, e.lngLat.lat]); }
+  if (ferramenta === 'regua') return cliqueRegua(e);
+  // toque fora do balão (ou do painel) só fecha; não abre outro item sem querer
+  if ($('#balao').classList.contains('aberto')) return fechaBalao();
+  if ($('#painel').classList.contains('aberto')) return fechaPainel();
+  const ativos = [...camadasClicaveis, 'pontos-pino'].filter((l) => mapa.getLayer(l));
   const t = 12;
   const achados = mapa.queryRenderedFeatures([[e.point.x - t, e.point.y - t], [e.point.x + t, e.point.y + t]], { layers: ativos });
-  if (!achados.length) return fechaBalao();
-  // prioridade: ponto > linha > menor polígono
-  const peso = (f) => (/-(ponto|icone)$/.test(f.layer.id) ? 0 : f.layer.id.endsWith('-linha') ? 1 : 2);
+  if (!achados.length) return;
+  // prioridade: meus pontos > ponto > linha > menor polígono
+  const peso = (f) => (f.layer.id === 'pontos-pino' ? -1 : /-(ponto|icone)$/.test(f.layer.id) ? 0 : f.layer.id.endsWith('-linha') ? 1 : 2);
   achados.sort((a, b) => peso(a) - peso(b) || area(limites.get(a.properties.id) || [0, 0, 1, 1]) - area(limites.get(b.properties.id) || [0, 0, 1, 1]));
   abreBalao(achados[0].properties.id);
 });
+
+// ------------------------------------------------------------ geodésia (SIRGAS 2000 / GRS80, igual ao WGS84 na prática)
+const ELIP = { a: 6378137, f: 1 / 298.257222101 };
+const RAD = Math.PI / 180;
+// distância e azimute entre dois pontos no elipsoide (Vincenty, precisão de milímetros)
+function geoInv([L1, B1], [L2, B2]) {
+  const { a, f } = ELIP, b = a * (1 - f);
+  const L = (L2 - L1) * RAD;
+  const U1 = Math.atan((1 - f) * Math.tan(B1 * RAD)), U2 = Math.atan((1 - f) * Math.tan(B2 * RAD));
+  const sU1 = Math.sin(U1), cU1 = Math.cos(U1), sU2 = Math.sin(U2), cU2 = Math.cos(U2);
+  let lam = L, lamP, it = 0, sS, cS, sig, sA, c2A, c2Sm;
+  do {
+    const sl = Math.sin(lam), cl = Math.cos(lam);
+    sS = Math.sqrt((cU2 * sl) ** 2 + (cU1 * sU2 - sU1 * cU2 * cl) ** 2);
+    if (sS === 0) return { s: 0, az: 0 };
+    cS = sU1 * sU2 + cU1 * cU2 * cl;
+    sig = Math.atan2(sS, cS);
+    sA = cU1 * cU2 * sl / sS;
+    c2A = 1 - sA * sA;
+    c2Sm = c2A ? cS - 2 * sU1 * sU2 / c2A : 0;
+    const C = f / 16 * c2A * (4 + f * (4 - 3 * c2A));
+    lamP = lam;
+    lam = L + (1 - C) * f * sA * (sig + C * sS * (c2Sm + C * cS * (-1 + 2 * c2Sm * c2Sm)));
+  } while (Math.abs(lam - lamP) > 1e-12 && ++it < 200);
+  const u2 = c2A * (a * a - b * b) / (b * b);
+  const A = 1 + u2 / 16384 * (4096 + u2 * (-768 + u2 * (320 - 175 * u2)));
+  const B = u2 / 1024 * (256 + u2 * (-128 + u2 * (74 - 47 * u2)));
+  const dS = B * sS * (c2Sm + B / 4 * (cS * (-1 + 2 * c2Sm * c2Sm) - B / 6 * c2Sm * (-3 + 4 * sS * sS) * (-3 + 4 * c2Sm * c2Sm)));
+  const sl = Math.sin(lam), cl = Math.cos(lam);
+  return { s: b * A * (sig - dS), az: Math.atan2(cU2 * sl, cU1 * sU2 - sU1 * cU2 * cl) / RAD };
+}
+// ponto a uma distância (m) e azimute (graus) de outro
+function geoDir([L1, B1], azGraus, s) {
+  const { a, f } = ELIP, b = a * (1 - f);
+  const a1 = azGraus * RAD, sa1 = Math.sin(a1), ca1 = Math.cos(a1);
+  const tU1 = (1 - f) * Math.tan(B1 * RAD), cU1 = 1 / Math.sqrt(1 + tU1 * tU1), sU1 = tU1 * cU1;
+  const sig1 = Math.atan2(tU1, ca1);
+  const sA = cU1 * sa1, c2A = 1 - sA * sA;
+  const u2 = c2A * (a * a - b * b) / (b * b);
+  const A = 1 + u2 / 16384 * (4096 + u2 * (-768 + u2 * (320 - 175 * u2)));
+  const B = u2 / 1024 * (256 + u2 * (-128 + u2 * (74 - 47 * u2)));
+  let sig = s / (b * A), sigP, c2Sm, sS, cS, it = 0;
+  do {
+    c2Sm = Math.cos(2 * sig1 + sig); sS = Math.sin(sig); cS = Math.cos(sig);
+    const dS = B * sS * (c2Sm + B / 4 * (cS * (-1 + 2 * c2Sm * c2Sm) - B / 6 * c2Sm * (-3 + 4 * sS * sS) * (-3 + 4 * c2Sm * c2Sm)));
+    sigP = sig; sig = s / (b * A) + dS;
+  } while (Math.abs(sig - sigP) > 1e-12 && ++it < 200);
+  c2Sm = Math.cos(2 * sig1 + sig); sS = Math.sin(sig); cS = Math.cos(sig);
+  const x = sU1 * sS - cU1 * cS * ca1;
+  const B2 = Math.atan2(sU1 * cS + cU1 * sS * ca1, (1 - f) * Math.sqrt(sA * sA + x * x));
+  const lam = Math.atan2(sS * sa1, cU1 * cS - sU1 * sS * ca1);
+  const C = f / 16 * c2A * (4 + f * (4 - 3 * c2A));
+  const L = lam - (1 - C) * f * sA * (sig + C * sS * (c2Sm + C * cS * (-1 + 2 * c2Sm * c2Sm)));
+  return [L1 + L / RAD, B2 / RAD];
+}
+// lon/lat -> UTM (fuso calculado pelo ponto)
+function paraUTM(lon, lat) {
+  const zona = Math.floor((lon + 180) / 6) + 1;
+  const { a, f } = ELIP, k0 = 0.9996, e2 = f * (2 - f), ep2 = e2 / (1 - e2);
+  const lon0 = (-183 + 6 * zona) * RAD, fi = lat * RAD;
+  const N = a / Math.sqrt(1 - e2 * Math.sin(fi) ** 2), T = Math.tan(fi) ** 2, C = ep2 * Math.cos(fi) ** 2;
+  const A = (lon * RAD - lon0) * Math.cos(fi);
+  const M = a * ((1 - e2 / 4 - 3 * e2 ** 2 / 64 - 5 * e2 ** 3 / 256) * fi - (3 * e2 / 8 + 3 * e2 ** 2 / 32 + 45 * e2 ** 3 / 1024) * Math.sin(2 * fi)
+    + (15 * e2 ** 2 / 256 + 45 * e2 ** 3 / 1024) * Math.sin(4 * fi) - (35 * e2 ** 3 / 3072) * Math.sin(6 * fi));
+  const e = k0 * N * (A + (1 - T + C) * A ** 3 / 6 + (5 - 18 * T + T * T + 72 * C - 58 * ep2) * A ** 5 / 120) + 500000;
+  let n = k0 * (M + N * Math.tan(fi) * (A * A / 2 + (5 - T + 9 * C + 4 * C * C) * A ** 4 / 24
+    + (61 - 58 * T + T * T + 600 * C - 330 * ep2) * A ** 6 / 720));
+  if (lat < 0) n += 10000000;
+  return { e, n, zona, hemi: lat < 0 ? 'S' : 'N' };
+}
+const fmtN = (v, d = 2) => v.toLocaleString('pt-BR', { minimumFractionDigits: d, maximumFractionDigits: d });
+const fmtM = (v) => fmtN(v) + ' m';
+function gms(v, pos, neg) {
+  const h = v < 0 ? neg : pos;
+  let t = Math.round(Math.abs(v) * 360000) / 100; // centésimos de segundo
+  const g = Math.floor(t / 3600); t -= g * 3600;
+  const m = Math.floor(t / 60); const s = t - m * 60;
+  return `${g}°${String(m).padStart(2, '0')}'${fmtN(s).padStart(5, '0')}" ${h}`;
+}
+function textoUTM(lon, lat) {
+  const u = paraUTM(lon, lat);
+  return `UTM ${u.zona}${u.hemi}  E ${fmtN(u.e)}  N ${fmtN(u.n)}`;
+}
+
+// ------------------------------------------------------------ PONTOS (marcados no próprio celular)
+// Ficam só neste aparelho (não vão para o pacote nem para o PC). São os únicos itens que podem ser excluídos.
+let pontos = [];
+try { pontos = JSON.parse(lerPref('me-pontos', '[]')) || []; } catch { pontos = []; }
+const ID_PONTOS = -1;
+let noPontos = null;
+function salvaPontos() { gravarPref('me-pontos', JSON.stringify(pontos)); }
+function montaNoPontos() {
+  for (const [id, r] of [...nos]) if (r.cat === 'PONTOS') nos.delete(id);
+  noPontos = { t: 'f', id: ID_PONTOS, n: 'PONTOS', cat: 'PONTOS', c: pontos.map((p) => ({ t: 'p', id: p.id, n: p.n, g: 'ponto' })) };
+  indexa(noPontos, null, 'PONTOS');
+  for (const p of pontos) {
+    limites.set(p.id, [p.lon, p.lat, p.lon, p.lat]);
+    if (!ligado.has(p.id)) ligado.set(p.id, true);
+  }
+  todasFolhas = [];
+}
+function arvoreTotal() { return [...(pontos.length ? [noPontos] : []), ...(pacote?.arvore || [])]; }
+
+function imagemPino() {
+  // alfinete azul (diferente dos círculos das sondagens)
+  const c = document.createElement('canvas');
+  c.width = 52; c.height = 70;
+  const g = c.getContext('2d');
+  g.translate(26, 3);
+  g.beginPath();
+  g.moveTo(0, 64);
+  g.bezierCurveTo(-6, 50, -22, 37, -22, 22);
+  g.arc(0, 22, 22, Math.PI, 0);
+  g.bezierCurveTo(22, 37, 6, 50, 0, 64);
+  g.closePath();
+  g.fillStyle = '#1e88e5'; g.fill();
+  g.lineWidth = 4; g.strokeStyle = '#ffffff'; g.stroke();
+  g.beginPath(); g.arc(0, 22, 8, 0, 2 * Math.PI); g.fillStyle = '#ffffff'; g.fill();
+  return g.getImageData(0, 0, 52, 70);
+}
+function montaCamadasPontos() {
+  if (!mapa.hasImage('pino')) mapa.addImage('pino', imagemPino(), { pixelRatio: 2 });
+  mapa.addSource('pontos', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+  mapa.addLayer({ id: 'pontos-pino', type: 'symbol', source: 'pontos',
+    layout: { 'icon-image': 'pino', 'icon-anchor': 'bottom', 'icon-allow-overlap': true, 'icon-ignore-placement': true,
+      'icon-size': ['interpolate', ['linear'], ['zoom'], 9, 0.75, 15, 1] } });
+  mapa.addLayer({ id: 'pontos-rotulo', type: 'symbol', source: 'pontos', minzoom: 11,
+    layout: { 'text-field': ['get', 'n'], 'text-font': ['Noto Sans Regular'], 'text-size': 13, 'text-anchor': 'top',
+      'text-offset': [0, 0.3], 'text-optional': true },
+    paint: { 'text-color': '#bfe3ff', 'text-halo-color': 'rgba(0,0,0,.9)', 'text-halo-width': 1.5 } });
+}
+function atualizaPontos() {
+  mapa.getSource('pontos')?.setData({ type: 'FeatureCollection', features: pontos.filter((p) => ligado.get(p.id) !== false)
+    .map((p) => ({ type: 'Feature', properties: { id: p.id, n: p.n }, geometry: { type: 'Point', coordinates: [p.lon, p.lat] } })) });
+}
+// mantém pontos, seleção e medidas por cima de tudo
+function sobeCamadas() {
+  for (const id of ['sel-linha', 'sel-ponto', 'pontos-pino', 'pontos-rotulo', 'med-preench', 'med-linha', 'med-ponto', 'med-rotulo']) {
+    if (mapa.getLayer(id)) mapa.moveLayer(id);
+  }
+}
+function criaPonto(c) {
+  const num = pontos.reduce((m, p) => Math.max(m, +(p.n.match(/\d+$/)?.[0] || 0)), 0) + 1;
+  const p = { id: -Date.now(), n: 'Ponto ' + num, lon: +c[0].toFixed(8), lat: +c[1].toFixed(8), criado: new Date().toISOString() };
+  pontos.push(p);
+  salvaPontos();
+  montaNoPontos();
+  ligado.set(p.id, true);
+  atualizaPontos();
+  desenhaArvore();
+  abreBalao(p.id);
+}
+function excluiPonto(id) {
+  const p = pontos.find((x) => x.id === id);
+  if (!p || !confirm(`Excluir "${p.n}"?\nIsso não pode ser desfeito.`)) return;
+  pontos = pontos.filter((x) => x.id !== id);
+  salvaPontos();
+  ligado.delete(id);
+  limites.delete(id);
+  montaNoPontos();
+  atualizaPontos();
+  desenhaArvore();
+  fechaBalao();
+  aviso(`${p.n} excluído`, 2000);
+}
+function tabelaDe(linhas) {
+  const tab = document.createElement('table');
+  for (const [k, v] of linhas) {
+    const tr = tab.insertRow();
+    tr.insertCell().textContent = k;
+    tr.insertCell().textContent = v;
+  }
+  return tab;
+}
+function abreBalaoPonto(id) {
+  const p = pontos.find((x) => x.id === id);
+  if (!p) return;
+  $('#balao-titulo').textContent = p.n;
+  $('#balao-caminho').textContent = 'PONTOS';
+  const corpo = $('#balao-corpo');
+  corpo.innerHTML = '';
+  const u = paraUTM(p.lon, p.lat);
+  corpo.appendChild(tabelaDe([
+    ['UTM E', fmtM(u.e)],
+    ['UTM N', fmtM(u.n)],
+    ['Fuso UTM', `${u.zona} ${u.hemi}`],
+    ['Latitude', gms(p.lat, 'N', 'S')],
+    ['Longitude', gms(p.lon, 'L', 'O')],
+    ['Lat, Lon (decimal)', `${p.lat.toFixed(6)}, ${p.lon.toFixed(6)}`],
+    ['Datum', 'SIRGAS 2000'],
+    ['Criado em', new Date(p.criado).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })],
+  ]));
+  const b = document.createElement('button');
+  b.className = 'botao-excluir';
+  b.textContent = 'Excluir ponto';
+  b.onclick = () => excluiPonto(id);
+  corpo.appendChild(b);
+  mapa.getSource('sel')?.setData({ type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [p.lon, p.lat] } }] });
+  $('#balao').classList.add('aberto');
+  $('#balao').setAttribute('aria-hidden', 'false');
+}
+
+// ------------------------------------------------------------ ferramentas: Ponto e Régua/Círculo
+let ferramenta = null; // null | 'ponto' | 'regua'
+function setFerramenta(f) {
+  ferramenta = f;
+  $('#btn-ponto').classList.toggle('ativo', f === 'ponto');
+  $('#btn-regua').classList.toggle('ativo', f === 'regua');
+  $('#regua').hidden = f !== 'regua';
+  fechaBalao();
+  fechaPainel();
+  if (f === 'ponto') aviso('Toque no mapa onde quer marcar o ponto');
+  else aviso('');
+  if (f !== 'regua') limpaMedida();
+  else atualizaRegua();
+}
+
+// "ímã": cola no ponto, vértice ou linha mais perto do toque (só do que está ligado no mapa)
+function linhasDe(g) {
+  const t = g.type, c = g.coordinates;
+  if (t === 'Point') return [[c]];
+  if (t === 'MultiPoint') return c.map((x) => [x]);
+  if (t === 'LineString') return [c];
+  if (t === 'MultiLineString' || t === 'Polygon') return c;
+  if (t === 'MultiPolygon') return c.flat();
+  return [];
+}
+function ima(e) {
+  const P = e.point, R = 24, RL = 16;
+  const camadas = [...camadasClicaveis, 'pontos-pino'].filter((l) => mapa.getLayer(l));
+  const ids = new Set(mapa.queryRenderedFeatures([[P.x - R, P.y - R], [P.x + R, P.y + R]], { layers: camadas }).map((f) => f.properties.id));
+  let vert = null, dv = R, lin = null, dl = RL;
+  for (const id of ids) {
+    const nome = nos.get(id)?.no.n || '';
+    let geoms = geomPorId.get(id) || [];
+    if (id < 0) { const p = pontos.find((x) => x.id === id); geoms = p ? [{ type: 'Point', coordinates: [p.lon, p.lat] }] : []; }
+    for (const g of geoms) {
+      const ehPonto = g.type.includes('Point');
+      for (const linha of linhasDe(g)) {
+        let ant = null;
+        for (const c of linha) {
+          const q = mapa.project(c);
+          const d = Math.hypot(q.x - P.x, q.y - P.y);
+          if (d < dv) { dv = d; vert = { c, tipo: (ehPonto ? 'ponto ' : 'vértice de ') + nome }; }
+          if (ant && !ehPonto) {
+            const dx = q.x - ant.q.x, dy = q.y - ant.q.y;
+            const t = Math.max(0, Math.min(1, ((P.x - ant.q.x) * dx + (P.y - ant.q.y) * dy) / (dx * dx + dy * dy || 1)));
+            const ds = Math.hypot(ant.q.x + t * dx - P.x, ant.q.y + t * dy - P.y);
+            if (ds < dl) {
+              dl = ds;
+              const m = mapa.unproject([ant.q.x + t * dx, ant.q.y + t * dy]);
+              lin = { c: [m.lng, m.lat], tipo: 'linha de ' + nome };
+            }
+          }
+          ant = { q, c };
+        }
+      }
+    }
+  }
+  return vert || lin || { c: [e.lngLat.lng, e.lngLat.lat], tipo: null };
+}
+
+const med = { modo: 'dist', a: null, b: null, raio: null, manual: null };
+function lerValor() {
+  let t = $('#regua-valor').value.trim().replace(/\s|m$/gi, '');
+  if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.');
+  const v = parseFloat(t);
+  return v > 0 ? v : null;
+}
+function escreveValor(v) { $('#regua-valor').value = v ? fmtN(v) : ''; }
+function limpaMedida() {
+  med.a = med.b = med.raio = med.manual = null;
+  escreveValor(null);
+  desenhaMedida();
+}
+function cliqueRegua(e) {
+  const s = ima(e);
+  if (s.tipo) aviso('Colado no ' + s.tipo, 1600);
+  if (med.modo === 'dist') {
+    if (!med.a || med.b) {
+      med.a = s.c; med.b = null;
+      if (!med.manual) escreveValor(null);
+    } else if (med.manual) {
+      med.b = geoDir(med.a, geoInv(med.a, s.c).az, med.manual);
+    } else {
+      med.b = s.c;
+      escreveValor(geoInv(med.a, med.b).s);
+    }
+  } else {
+    if (!med.a || med.raio) {
+      med.a = s.c;
+      med.raio = med.manual;
+      if (!med.manual) escreveValor(null);
+    } else {
+      med.raio = geoInv(med.a, s.c).s;
+      escreveValor(med.raio);
+    }
+  }
+  atualizaRegua();
+}
+function aoDigitar() {
+  const v = lerValor();
+  med.manual = v;
+  if (med.modo === 'dist' && med.a && med.b && v) med.b = geoDir(med.a, geoInv(med.a, med.b).az, v);
+  if (med.modo === 'circ' && med.a) med.raio = v;
+  atualizaRegua(false);
+}
+function atualizaRegua(dica = true) {
+  const dist = med.modo === 'dist';
+  $('#regua-rotulo').textContent = dist ? 'Distância (m)' : 'Raio (m)';
+  document.querySelectorAll('#regua [data-modo]').forEach((b) => b.classList.toggle('ativo', b.dataset.modo === med.modo));
+  let t;
+  if (dist) {
+    if (!med.a) t = 'Toque no 1º ponto (ele cola em pontos, vértices e linhas).';
+    else if (!med.b) t = med.manual ? `Toque para indicar a direção dos ${fmtM(med.manual)}.` : 'Toque no 2º ponto ou digite a distância.';
+    else t = 'Toque de novo para uma nova medida.';
+  } else if (!med.a) t = 'Toque no centro do círculo (cola em pontos, vértices e linhas).';
+  else if (!med.raio) t = 'Digite o raio em metros ou toque na borda.';
+  else t = 'Toque em outro lugar para mudar o centro.';
+  if (dica) $('#regua-dica').textContent = t;
+  else $('#regua-dica').textContent = t;
+  desenhaMedida();
+}
+function desenhaMedida() {
+  const F = [];
+  const pt = (c, props = {}) => F.push({ type: 'Feature', properties: props, geometry: { type: 'Point', coordinates: c } });
+  if (med.a) pt(med.a);
+  if (med.modo === 'dist' && med.a && med.b) {
+    pt(med.b);
+    F.push({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: [med.a, med.b] } });
+    const { s, az } = geoInv(med.a, med.b);
+    pt(geoDir(med.a, az, s / 2), { rot: fmtM(s) });
+  }
+  if (med.modo === 'circ' && med.a && med.raio) {
+    const anel = [];
+    for (let i = 0; i <= 128; i++) anel.push(geoDir(med.a, (i * 360) / 128, med.raio));
+    F.push({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [anel] } });
+    pt(geoDir(med.a, 0, med.raio), { rot: 'raio ' + fmtM(med.raio) });
+  }
+  mapa.getSource('med')?.setData({ type: 'FeatureCollection', features: F });
+}
+function montaCamadasMedida() {
+  mapa.addSource('med', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+  mapa.addLayer({ id: 'med-preench', type: 'fill', source: 'med', filter: ['==', ['geometry-type'], 'Polygon'],
+    paint: { 'fill-color': '#00e5ff', 'fill-opacity': 0.12 } });
+  mapa.addLayer({ id: 'med-linha', type: 'line', source: 'med', filter: ['!=', ['geometry-type'], 'Point'],
+    paint: { 'line-color': '#00e5ff', 'line-width': 2.5 } });
+  mapa.addLayer({ id: 'med-ponto', type: 'circle', source: 'med', filter: ['all', ['==', ['geometry-type'], 'Point'], ['!', ['has', 'rot']]],
+    paint: { 'circle-radius': 5, 'circle-color': '#ffffff', 'circle-stroke-color': '#00b8d4', 'circle-stroke-width': 2.5 } });
+  mapa.addLayer({ id: 'med-rotulo', type: 'symbol', source: 'med', filter: ['has', 'rot'],
+    layout: { 'text-field': ['get', 'rot'], 'text-font': ['Noto Sans Regular'], 'text-size': 15, 'text-allow-overlap': true,
+      'text-ignore-placement': true, 'text-offset': [0, -0.9] },
+    paint: { 'text-color': '#ffffff', 'text-halo-color': 'rgba(0,0,0,.95)', 'text-halo-width': 2 } });
+}
 
 // ------------------------------------------------------------ interface
 function abrePainel() { $('#painel').classList.add('aberto'); $('#painel').setAttribute('aria-hidden', 'false'); }
@@ -587,6 +1052,20 @@ $('#btn-base').onclick = () => {
   aviso(BASES[baseAtual].nome, 1200);
 };
 $('#btn-local').onclick = () => gps.trigger();
+$('#btn-norte').onclick = () => mapa.easeTo({ bearing: 0, pitch: 0, duration: 500 });
+mapa.on('rotate', () => { $('#bussola').style.transform = `rotate(${-mapa.getBearing()}deg)`; });
+$('#btn-ponto').onclick = () => setFerramenta(ferramenta === 'ponto' ? null : 'ponto');
+$('#btn-regua').onclick = () => setFerramenta(ferramenta === 'regua' ? null : 'regua');
+$('#regua-fechar').onclick = () => setFerramenta(null);
+$('#regua-limpar').onclick = () => { limpaMedida(); atualizaRegua(); };
+$('#regua-valor').addEventListener('input', aoDigitar);
+document.querySelectorAll('#regua [data-modo]').forEach((b) => (b.onclick = () => {
+  if (med.modo === b.dataset.modo) return;
+  med.modo = b.dataset.modo;
+  med.b = null; med.raio = null; med.manual = null; med.a = null;
+  escreveValor(null);
+  atualizaRegua();
+}));
 
 // arrastar o balão para baixo fecha
 (() => {
@@ -599,11 +1078,24 @@ $('#btn-local').onclick = () => gps.trigger();
 // ------------------------------------------------------------ início
 mapa.on('load', async () => {
   aplicaBase();
+  montaCamadasPontos();
+  montaCamadasMedida();
+  montaNoPontos();
+  atualizaPontos();
   try {
     // satélite importado separado (.pmtiles); se o pacote também trouxer um, o do pacote vale
     const satUrl = new URLSearchParams(location.search).get('satelite');
-    const sat = satUrl ? await (await fetch(satUrl)).blob() : await dbLer('satelite');
-    if (sat) await ativaSatelite(sat);
+    if (satUrl) {
+      // modo de teste no computador: ?satelite=a.pmtiles,b.pmtiles
+      for (const u of satUrl.split(',')) await ativaSatelite(await (await fetch(u)).blob(), null);
+    } else {
+      for (const k of (await dbChaves()).sort()) {
+        if (k !== 'satelite' && !String(k).startsWith('sat:')) continue;
+        const sat = await dbLer(k);
+        if (sat) await ativaSatelite(sat, k);
+      }
+    }
+    mostraSatelites();
   } catch (e) {
     console.error(e);
     aviso('Erro ao abrir o satélite offline: ' + e.message, 6000);

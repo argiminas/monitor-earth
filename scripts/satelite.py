@@ -79,8 +79,20 @@ def utm_para_lonlat(x, y, meridiano=-51.0):
 
 
 def le_municipios(nomes):
-    r = shapefile.Reader(str(LIMITES), encoding="utf-8")
-    procurados = {sem_acento(n) for n in nomes}
+    import difflib
+    r = shapefile.Reader(str(LIMITES), encoding="utf-8", encodingErrors="replace")
+    todos = {sem_acento(str(rec[0])): str(rec[0]) for rec in r.iterRecords()}
+    # alguns nomes do shapefile têm acento estragado (ex.: "Iiara" = Içara): aceita o mais parecido
+    procurados, apelido = set(), {}
+    for n in nomes:
+        k = sem_acento(n)
+        if k not in todos:
+            perto = difflib.get_close_matches(k, todos, n=1, cutoff=0.75)
+            if perto:
+                print(f"  '{n}' -> usando '{todos[perto[0]]}' do shapefile")
+                k = perto[0]
+                apelido[k] = n
+        procurados.add(k)
     municipios = []  # (nome, anéis do município)
     for s in r.iterShapeRecords():
         nome = str(s.record[0])
@@ -88,9 +100,9 @@ def le_municipios(nomes):
             continue
         pts = s.shape.points
         partes = list(s.shape.parts) + [len(pts)]
-        municipios.append((nome, [[utm_para_lonlat(x, y) for x, y in pts[partes[i]:partes[i + 1]]]
+        municipios.append((apelido.get(sem_acento(nome), nome), [[utm_para_lonlat(x, y) for x, y in pts[partes[i]:partes[i + 1]]]
                                   for i in range(len(partes) - 1)]))
-    faltando = procurados - {sem_acento(n) for n, _ in municipios}
+    faltando = procurados - {sem_acento(n) for n, _ in municipios} - set(apelido)
     if faltando:
         sys.exit(f"Município(s) não encontrado(s) no shapefile: {', '.join(sorted(faltando))}")
     return municipios
