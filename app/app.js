@@ -508,7 +508,7 @@ function montaCamadas() {
     mapa.addSource('sel', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
     mapa.addLayer({ id: 'sel-linha', type: 'line', source: 'sel', paint: { 'line-color': '#ffe14d', 'line-width': 3.5 } });
     mapa.addLayer({ id: 'sel-ponto', type: 'circle', source: 'sel', filter: ['in', ['geometry-type'], ['literal', ['Point', 'MultiPoint']]],
-      paint: { 'circle-radius': 11, 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': '#ffe14d', 'circle-stroke-width': 3 } });
+      paint: { 'circle-radius': 15, 'circle-color': 'rgba(255,225,77,.22)', 'circle-stroke-color': '#ffe14d', 'circle-stroke-width': 3.5 } });
   }
 }
 
@@ -698,10 +698,39 @@ function aoTocarArvore(ev) {
 }
 
 function vaiPara(id) {
-  enquadra(limites.get(id));
   if (window.innerWidth < 760) fechaPainel();
   const r = nos.get(id);
-  if (r.no.t !== 'o') abreBalao(id);
+  if (r.no.t === 'o') enquadra(limites.get(id));
+  else abreBalao(id, true); // o balão leva o item para cima dele
+}
+
+// Leva o item para o meio da parte do mapa que continua visível: acima do balão (celular),
+// ao lado dele (tela larga) ou acima do painel da régua. Não aproxima além do zoom atual,
+// a não ser que "aproximar" (item escolhido na lista); se não couber, afasta.
+function centraNaAreaLivre(feats, { aproximar = false, baixo = null } = {}) {
+  const b = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const f of feats) percorreCoords(f.geometry, (c) => caixa(b, c));
+  if (!isFinite(b[0])) return;
+  const caixaMapa = mapa.getContainer();
+  const W = caixaMapa.clientWidth, H = caixaMapa.clientHeight;
+  const el = $('#balao');
+  const largo = W >= 760 && baixo === null;
+  const pad = {
+    top: 70, left: 24,
+    bottom: (largo ? 16 : baixo ?? el.offsetHeight) + 24,
+    right: largo ? el.offsetWidth + 40 : 70,
+  };
+  const livreW = Math.max(40, W - pad.left - pad.right), livreH = Math.max(40, H - pad.top - pad.bottom);
+  let zoom = mapa.getZoom();
+  if (b[0] !== b[2] || b[1] !== b[3]) {
+    const cam = mapa.cameraForBounds([[b[0], b[1]], [b[2], b[3]]], { padding: pad, bearing: mapa.getBearing() });
+    if (cam) zoom = aproximar ? Math.min(cam.zoom, 17) : Math.min(cam.zoom, zoom);
+  } else if (aproximar) zoom = Math.max(zoom, 16);
+  const M = maplibregl.MercatorCoordinate;
+  const m0 = M.fromLngLat([b[0], b[1]]), m1 = M.fromLngLat([b[2], b[3]]);
+  const centro = new M((m0.x + m1.x) / 2, (m0.y + m1.y) / 2).toLngLat();
+  mapa.easeTo({ center: centro, zoom, duration: 600,
+    offset: [pad.left + livreW / 2 - W / 2, pad.top + livreH / 2 - H / 2] });
 }
 
 // busca
@@ -729,8 +758,8 @@ function busca(txt) {
 }
 
 // ------------------------------------------------------------ balão
-function abreBalao(id) {
-  if (id < 0) return abreBalaoPonto(id);
+function abreBalao(id, aproximar = false) {
+  if (id < 0) return abreBalaoPonto(id, aproximar);
   const r = nos.get(id);
   if (!r) return;
   $('#balao-titulo').textContent = r.no.n;
@@ -769,6 +798,7 @@ function abreBalao(id) {
   mapa.getSource('sel')?.setData({ type: 'FeatureCollection', features: feats });
   $('#balao').classList.add('aberto');
   $('#balao').setAttribute('aria-hidden', 'false');
+  centraNaAreaLivre(feats, { aproximar });
 }
 function fechaBalao() {
   $('#balao').classList.remove('aberto');
@@ -966,7 +996,7 @@ function tabelaDe(linhas) {
   }
   return tab;
 }
-function abreBalaoPonto(id) {
+function abreBalaoPonto(id, aproximar = false) {
   const p = pontos.find((x) => x.id === id);
   if (!p) return;
   $('#balao-titulo').textContent = p.n;
@@ -989,9 +1019,11 @@ function abreBalaoPonto(id) {
   b.textContent = 'Excluir ponto';
   b.onclick = () => excluiPonto(id);
   corpo.appendChild(b);
-  mapa.getSource('sel')?.setData({ type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [p.lon, p.lat] } }] });
+  const feats = [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [p.lon, p.lat] } }];
+  mapa.getSource('sel')?.setData({ type: 'FeatureCollection', features: feats });
   $('#balao').classList.add('aberto');
   $('#balao').setAttribute('aria-hidden', 'false');
+  centraNaAreaLivre(feats, { aproximar });
 }
 
 // ------------------------------------------------------------ ferramentas: Ponto e Régua/Círculo
@@ -1091,6 +1123,18 @@ function cliqueRegua(e) {
     }
   }
   atualizaRegua();
+  centraMedida();
+}
+function centraMedida() {
+  const pts = [];
+  if (med.a) pts.push(med.a);
+  if (med.modo === 'dist' && med.b) pts.push(med.b);
+  if (med.modo === 'circ' && med.a && med.raio) for (const az of [0, 90, 180, 270]) pts.push(geoDir(med.a, az, med.raio));
+  if (pts.length < 2) return;
+  const baixo = $('#regua').offsetHeight + 34;
+  const H = mapa.getContainer().clientHeight, W = mapa.getContainer().clientWidth;
+  const fora = pts.some((c) => { const q = mapa.project(c); return q.x < 20 || q.x > W - 70 || q.y < 70 || q.y > H - baixo - 20; });
+  if (fora) centraNaAreaLivre([{ geometry: { type: 'MultiPoint', coordinates: pts } }], { baixo });
 }
 function aoDigitar() {
   const v = lerValor();
@@ -1098,6 +1142,7 @@ function aoDigitar() {
   if (med.modo === 'dist' && med.a && med.b && v) med.b = geoDir(med.a, geoInv(med.a, med.b).az, v);
   if (med.modo === 'circ' && med.a) med.raio = v;
   atualizaRegua(false);
+  centraMedida();
 }
 function atualizaRegua(dica = true) {
   const dist = med.modo === 'dist';
