@@ -191,10 +191,12 @@ def webp(im):
     return buf.getvalue()
 
 
-def main():
-    trecho = sys.argv[1] if len(sys.argv) > 1 else "851.332"
-    faixa_km = float(sys.argv[2].replace(",", ".")) if len(sys.argv) > 2 else 5.0
-    url = sys.argv[3] if len(sys.argv) > 3 else CENA
+def main(trecho=None, faixa_km=None, url=None, destino=None):
+    """destino: caminho do .pmtiles (usado pelo base_offline.py); sem ele, grava em saida/."""
+    arg = sys.argv if __name__ == "__main__" else []  # chamado por outro programa: não lê a linha de comando
+    trecho = trecho or (arg[1] if len(arg) > 1 else "851.332")
+    faixa_km = faixa_km or (float(arg[2].replace(",", ".")) if len(arg) > 2 else 5.0)
+    url = url or (arg[3] if len(arg) > 3 else CENA)
     nome, aneis = poligono_do_pacote(trecho)
     print(f"Polígono: {nome}  ·  faixa de {faixa_km:g} km", flush=True)
 
@@ -309,7 +311,7 @@ def main():
     rotulo = nome.split("-")[0].strip() if nome else trecho
     data = cena.nome.split("_")[4] if cena.nome.count("_") >= 4 else ""
     data_br = f"{data[6:8]}/{data[4:6]}/{data[:4]}" if len(data) == 8 else ""
-    destino = SAIDA / f"satelite_cbers_{trecho.replace('.', '').replace('/', '-')}.pmtiles"
+    destino = destino or SAIDA / f"satelite_cbers_{trecho.replace('.', '').replace('/', '-')}.pmtiles"
     SAIDA.mkdir(exist_ok=True)
     with open(destino, "wb") as f:
         w = Writer(f)
@@ -335,6 +337,7 @@ def main():
         )
     print(f"\nArquivo: {destino}")
     print(f"Tamanho: {destino.stat().st_size / 1e6:.1f} MB  ({len(saida_tiles)} tiles)")
+    return destino
 
 
 if __name__ == "__main__":

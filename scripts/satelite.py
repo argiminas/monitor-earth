@@ -197,8 +197,10 @@ def webp(im):
     return buf.getvalue()
 
 
-def main():
-    nomes = sys.argv[1:] or ["Urussanga"]
+def main(nomes=None, destino=None):
+    """destino: caminho do .pmtiles (usado pelo base_offline.py); sem ele, grava em saida/."""
+    nomes = nomes or sys.argv[1:] or ["Urussanga"]
+    avulso = destino is None
     municipios = le_municipios(nomes)
     achados = [n for n, _ in municipios]
     aneis = [a for _, an in municipios for a in an]
@@ -269,7 +271,7 @@ def main():
         nome_arq = "satelite_" + "_".join(sem_acento(n).lower().replace(" ", "-") for n in achados) + ".pmtiles"
     else:
         nome_arq = f"satelite_{len(achados)}-cidades_{time.strftime('%Y-%m-%d')}.pmtiles"
-    destino = SAIDA / nome_arq
+    destino = destino or SAIDA / nome_arq
     with open(destino, "wb") as f:
         w = Writer(f)
         for (z, x, y) in sorted(saida_tiles, key=lambda t: zxy_to_tileid(*t)):
@@ -295,7 +297,9 @@ def main():
     km2 = sum(1 for k in saida_tiles if k[0] == ZOOM_MAX) * (LADO / 2 ** ZOOM_MAX * math.cos(math.radians(sum(lats) / len(lats)))) ** 2 / 1e6
     print(f"\nArquivo: {destino}")
     print(f"Tamanho: {destino.stat().st_size / 1e6:.1f} MB  ({len(saida_tiles)} tiles, ~{km2:.0f} km² com 1 m)")
-    apaga_versoes_anteriores(destino, achados)
+    if avulso:
+        apaga_versoes_anteriores(destino, achados)
+    return destino, achados
 
 
 def apaga_versoes_anteriores(destino, achados):

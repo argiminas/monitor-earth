@@ -163,7 +163,8 @@ function mostraSatelites() {
   el.innerHTML = '';
   const itens = [...satelites.map((s) => ({ ...s, rotulo: 'Satélite offline' }))];
   if (mapaOff) itens.push({ ...mapaOff, rotulo: 'Mapa e relevo offline', mapa: true });
-  if (!itens.length) { el.textContent = 'Satélite offline: nenhum'; return; }
+  if (baseOff) itens.unshift({ chave: baseOff.chave, nome: `gerada em ${baseOff.gerado}`, mb: baseOff.mb, rotulo: 'Base offline' });
+  if (!itens.length) { el.textContent = 'Base offline: nenhuma (importe o base-offline_….zip)'; return; }
   for (const s of itens) {
     const linha = document.createElement('div');
     linha.className = 'sat';
@@ -232,20 +233,37 @@ function camadasRuas() {
   ];
 }
 async function ativaMapaOffline(blob, chave) {
+  const z = await abreZip(blob);
+  const meta = JSON.parse((await z.texto('mapa.json')) || '{}');
+  await ativaRuasRelevo(await z.blob('ruas.pmtiles'), await z.blob('relevo.pmtiles'), meta.areas, blob.size, chave);
+}
+// BASE OFFLINE: um arquivo só (base-offline_….zip) com todos os satélites, ruas e relevo
+let baseOff = null; // {chave, mb, gerado}
+async function ativaBase(blob, chave) {
+  const z = await abreZip(blob);
+  const m = JSON.parse((await z.texto('base.json')) || '{}');
+  for (const s of m.satelites || []) {
+    const b = await z.blob(s.arquivo);
+    if (b) await ativaSatelite(b, null);
+  }
+  const ruas = await z.blob(m.ruas || 'ruas.pmtiles'), relevo = await z.blob(m.relevo || 'relevo.pmtiles');
+  if (ruas && relevo) await ativaRuasRelevo(ruas, relevo, m.areas, ruas.size + relevo.size, null);
+  baseOff = { chave, mb: blob.size / 1e6, gerado: (m.gerado || '').split('-').reverse().join('/') };
+  mostraSatelites();
+}
+async function ativaRuasRelevo(ruas, relevo, areas, tamanho, chave) {
   if (!protocolo) {
     protocolo = new pmtiles.Protocol();
     maplibregl.addProtocol('pmtiles', protocolo.tile);
   }
-  const z = await abreZip(blob);
-  const meta = JSON.parse((await z.texto('mapa.json')) || '{}');
-  protocolo.add(new pmtiles.PMTiles(new FonteBlob(await z.blob('ruas.pmtiles'), 'ruas')));
-  protocolo.add(new pmtiles.PMTiles(new FonteBlob(await z.blob('relevo.pmtiles'), 'relevo')));
+  protocolo.add(new pmtiles.PMTiles(new FonteBlob(ruas, 'ruas')));
+  protocolo.add(new pmtiles.PMTiles(new FonteBlob(relevo, 'relevo')));
   mapa.addSource('off-ruas', { type: 'vector', url: 'pmtiles://ruas', attribution: '© OpenStreetMap' });
   mapa.addSource('off-relevo', { type: 'raster-dem', url: 'pmtiles://relevo', encoding: 'terrarium', tileSize: 256 });
   // por cima dos satélites offline e por baixo da imagem da internet
   const antes = mapa.getLayer('base-img') ? 'base-img' : mapa.getStyle().layers.find((l) => /^(cat-|drone-|sel|pontos-|med-)/.test(l.id))?.id;
   for (const c of camadasRuas()) mapa.addLayer(c, antes);
-  mapaOff = { chave, nome: (meta.areas || []).join(', ') || 'área', mb: blob.size / 1e6 };
+  mapaOff = { chave, nome: (areas || []).join(', ') || 'área', mb: tamanho / 1e6 };
   visibilidadeOffline();
   mostraSatelites();
 }
@@ -407,6 +425,17 @@ async function importaArquivo(arquivo) {
       return;
     }
     const teste = await abreZip(arquivo);
+    if (teste.tem('base.json')) {
+      // a base nova substitui tudo o que era offline antes (satélites e mapa avulsos)
+      aviso('Salvando base offline no aparelho… (arquivo grande, pode levar 1 a 2 minutos)');
+      for (const k of await dbChaves()) {
+        if (k === 'satelite' || k === 'mapa' || k === 'base' || String(k).startsWith('sat:')) await dbApagar(k);
+      }
+      await dbGravar('base', arquivo);
+      try { await navigator.storage?.persist?.(); } catch { /* opcional */ }
+      location.reload();
+      return;
+    }
     if (teste.tem('mapa.json')) {
       aviso('Salvando mapa offline no aparelho…');
       await dbGravar('mapa', arquivo);
@@ -1176,6 +1205,9 @@ mapa.on('load', async () => {
   atualizaPontos();
   try {
     // satélite importado separado (.pmtiles); se o pacote também trouxer um, o do pacote vale
+    const baseUrl = new URLSearchParams(location.search).get('base');
+    const base = baseUrl ? await (await fetch(baseUrl)).blob() : await dbLer('base');
+    if (base) await ativaBase(base, baseUrl ? null : 'base');
     const satUrl = new URLSearchParams(location.search).get('satelite');
     if (satUrl) {
       // modo de teste no computador: ?satelite=a.pmtiles,b.pmtiles

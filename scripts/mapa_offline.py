@@ -162,8 +162,9 @@ def grava_pmtiles(destino, tiles, tipo, compressao, caixa, zmax, meta):
         )
 
 
-def main():
-    nomes = sys.argv[1:] or ["Urussanga"]
+def main(nomes=None, pasta=None):
+    """pasta: onde gravar ruas.pmtiles e relevo.pmtiles (usado pelo base_offline.py)."""
+    nomes = nomes or sys.argv[1:] or ["Urussanga"]
     municipios = satelite.le_municipios(nomes)
     areas = [an for _, an in municipios]
     rotulos = [n for n, _ in municipios]
@@ -198,11 +199,16 @@ def main():
 
     SAIDA.mkdir(exist_ok=True)
     tmp_ruas, tmp_rel = SAIDA / "_ruas.pmtiles", SAIDA / "_relevo.pmtiles"
+    if pasta:
+        tmp_ruas, tmp_rel = Path(pasta) / "ruas.pmtiles", Path(pasta) / "relevo.pmtiles"
     grava_pmtiles(tmp_ruas, ruas, TileType.MVT, osm.cab["tile_compression"], caixa, RUAS_ZMAX,
                   {"app": "monitor-earth", "tipo": "ruas", "fonte": f"© OpenStreetMap (Protomaps {ultimo[:8]})"})
     grava_pmtiles(tmp_rel, relevo, TileType.PNG, Compression.NONE, caixa, RELEVO_ZMAX,
                   {"app": "monitor-earth", "tipo": "relevo", "encoding": "terrarium", "fonte": "Terreno: Mapzen/AWS (SRTM)"})
 
+    if pasta:
+        print(f"Ruas {tmp_ruas.stat().st_size / 1e6:.1f} MB, relevo {tmp_rel.stat().st_size / 1e6:.1f} MB")
+        return rotulos
     destino = SAIDA / f"mapa-offline_{time.strftime('%Y-%m-%d')}.zip"
     with zipfile.ZipFile(destino, "w", zipfile.ZIP_STORED) as z:
         z.writestr("mapa.json", json.dumps({
