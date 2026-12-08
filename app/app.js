@@ -70,7 +70,16 @@ const BASES = {
         tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'], attribution: '© OpenStreetMap' },
     },
   },
+  relevo: {
+    nome: 'Relevo',
+    fontes: {
+      'base-img': { type: 'raster', tileSize: 256, maxzoom: 17,
+        tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}'],
+        attribution: 'Mapa © Esri, HERE, Garmin, OpenStreetMap' },
+    },
+  },
 };
+const ORDEM_BASES = ['satelite', 'mapa', 'relevo'];
 let baseAtual = lerPref('me-base', 'satelite');
 
 const mapa = new maplibregl.Map({
@@ -99,12 +108,21 @@ function aplicaBase() {
   const camadas = mapa.getStyle().layers;
   // ordem: fundo, satélite offline (2012, no aparelho), satélite da internet (mais novo), rótulos, dados.
   // Com internet aparece a imagem mais nova; sem internet ela falha e aparece a offline por baixo.
-  const antes = camadas.find((l) => /^(cat-|drone-|sel)/.test(l.id))?.id;
+  const antes = camadas.find((l) => /^(cat-|drone-|sel|pontos-|med-)/.test(l.id))?.id;
   for (const [id, fonte] of Object.entries(b.fontes)) {
     mapa.addSource(id, fonte);
     mapa.addLayer({ id, type: 'raster', source: id }, antes);
   }
-  for (const s of satelites) mapa.setLayoutProperty(s.camada, 'visibility', baseAtual === 'satelite' ? 'visible' : 'none');
+  visibilidadeOffline();
+}
+// camadas guardadas no aparelho: aparecem por baixo da internet (sem internet, só elas)
+function visibilidadeOffline() {
+  const ve = (id, sim) => mapa.getLayer(id) && mapa.setLayoutProperty(id, 'visibility', sim ? 'visible' : 'none');
+  for (const s of satelites) ve(s.camada, baseAtual === 'satelite');
+  for (const l of mapa.getStyle().layers) {
+    if (l.id.startsWith('off-ruas-')) ve(l.id, baseAtual !== 'satelite');
+    if (l.id === 'off-relevo-sombra') ve(l.id, baseAtual === 'relevo');
+  }
 }
 
 // ------------------------------------------------------------ satélites offline (arquivos .pmtiles salvos no aparelho)
@@ -143,19 +161,21 @@ async function ativaSatelite(blob, chaveDB) {
 function mostraSatelites() {
   const el = $('#info-satelite');
   el.innerHTML = '';
-  if (!satelites.length) { el.textContent = 'Satélite offline: nenhum'; return; }
-  for (const s of satelites) {
+  const itens = [...satelites.map((s) => ({ ...s, rotulo: 'Satélite offline' }))];
+  if (mapaOff) itens.push({ ...mapaOff, rotulo: 'Mapa e relevo offline', mapa: true });
+  if (!itens.length) { el.textContent = 'Satélite offline: nenhum'; return; }
+  for (const s of itens) {
     const linha = document.createElement('div');
     linha.className = 'sat';
     linha.innerHTML = '<span></span>';
-    linha.querySelector('span').textContent = `Satélite offline: ${s.nome} · ${s.mb.toFixed(0)} MB`;
+    linha.querySelector('span').textContent = `${s.rotulo}: ${s.nome} · ${s.mb.toFixed(0)} MB`;
     if (s.chave) {
       const b = document.createElement('button');
       b.className = 'apagar-sat';
       b.textContent = '✕';
       b.title = 'Apagar do aparelho';
       b.onclick = async () => {
-        if (!confirm(`Apagar o satélite offline "${s.nome}" deste aparelho?\nPara ter de novo, é só importar o arquivo outra vez.`)) return;
+        if (!confirm(`Apagar "${s.rotulo}: ${s.nome}" deste aparelho?\nPara ter de novo, é só importar o arquivo outra vez.`)) return;
         await dbApagar(s.chave);
         location.reload();
       };
@@ -163,6 +183,71 @@ function mostraSatelites() {
     }
     el.appendChild(linha);
   }
+}
+
+// ------------------------------------------------------------ mapa de ruas e relevo offline (arquivo mapa-offline_….zip)
+let mapaOff = null; // {chave, nome, mb}
+function camadasRuas() {
+  const S = 'off-ruas';
+  const L = (id, type, camada, extra) => ({ id: 'off-ruas-' + id, type, source: S, 'source-layer': camada, ...extra });
+  const nome = ['coalesce', ['get', 'name:pt'], ['get', 'name']];
+  const tipo = ['get', 'kind'];
+  const larg = (mais) => ['interpolate', ['exponential', 1.6], ['zoom'],
+    7, ['match', tipo, 'highway', 1 + mais, 'major_road', 0.6 + mais, 0.2],
+    12, ['match', tipo, 'highway', 3 + mais, 'major_road', 2.2 + mais, 'minor_road', 0.9 + mais, 0.6],
+    16, ['match', tipo, 'highway', 10 + mais, 'major_road', 8 + mais, 'minor_road', 5 + mais, 2],
+    19, ['match', tipo, 'highway', 26 + mais, 'major_road', 20 + mais, 'minor_road', 14 + mais, 4]];
+  const VIAS = ['in', tipo, ['literal', ['highway', 'major_road', 'minor_road', 'other']]];
+  return [
+    L('terra', 'fill', 'earth', { paint: { 'fill-color': '#f2efe6' } }),
+    L('cobertura', 'fill', 'landcover', { paint: { 'fill-opacity': 0.85, 'fill-color': ['match', tipo,
+      'forest', '#c9e2bd', ['grassland', 'scrub'], '#dcebcd', 'farmland', '#eceed6', 'urban_area', '#e9e5dd', 'barren', '#ece4d3', '#e6eadb'] } }),
+    L('uso', 'fill', 'landuse', { paint: { 'fill-opacity': 0.75, 'fill-color': ['match', tipo,
+      ['park', 'forest', 'wood', 'nature_reserve', 'protected_area', 'national_park', 'garden'], '#bfdfb0',
+      ['residential', 'neighbourhood'], '#e9e4dc', ['industrial', 'quarry', 'landfill'], '#e2dde6',
+      ['farmland', 'farm', 'orchard', 'meadow', 'grass', 'grassland'], '#e8eed2', ['hospital', 'school', 'university'], '#f3e3e3', '#ebe8e0'] } }),
+    L('agua', 'fill', 'water', { filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': '#a6c9e6' } }),
+    L('rios', 'line', 'water', { filter: ['==', ['geometry-type'], 'LineString'],
+      paint: { 'line-color': '#a6c9e6', 'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.5, 14, 1.6, 18, 4] } }),
+    { id: 'off-relevo-sombra', type: 'hillshade', source: 'off-relevo',
+      paint: { 'hillshade-exaggeration': 0.55, 'hillshade-shadow-color': '#4a4234', 'hillshade-highlight-color': '#ffffff', 'hillshade-accent-color': '#6b5d45' } },
+    L('predios', 'fill', 'buildings', { minzoom: 14, paint: { 'fill-color': '#dcd6cc', 'fill-outline-color': '#c8c1b5' } }),
+    L('limites', 'line', 'boundaries', { paint: { 'line-color': '#9b8fb3', 'line-width': 1.2, 'line-dasharray': [3, 2] } }),
+    L('trilhas', 'line', 'roads', { minzoom: 13, filter: ['==', tipo, 'path'],
+      paint: { 'line-color': '#a8987d', 'line-width': 1.2, 'line-dasharray': [2, 1.5] } }),
+    L('vias-borda', 'line', 'roads', { filter: VIAS, layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': '#c3baa8', 'line-width': larg(1.6) } }),
+    L('vias', 'line', 'roads', { filter: VIAS, layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': ['match', tipo, 'highway', '#f5c24f', 'major_road', '#fde39b', '#ffffff'], 'line-width': larg(0) } }),
+    L('rios-nome', 'symbol', 'water', { minzoom: 12, filter: ['==', ['geometry-type'], 'LineString'],
+      layout: { 'symbol-placement': 'line', 'text-field': nome, 'text-font': ['Noto Sans Regular'], 'text-size': 11 },
+      paint: { 'text-color': '#4b7aa6', 'text-halo-color': '#ffffff', 'text-halo-width': 1.2 } }),
+    L('vias-nome', 'symbol', 'roads', { minzoom: 13, filter: VIAS,
+      layout: { 'symbol-placement': 'line', 'text-field': nome, 'text-font': ['Noto Sans Regular'], 'text-size': 11 },
+      paint: { 'text-color': '#5a5145', 'text-halo-color': '#ffffff', 'text-halo-width': 1.3 } }),
+    L('lugares', 'symbol', 'places', { filter: ['!=', tipo, 'country'],
+      layout: { 'text-field': nome, 'text-font': ['Noto Sans Regular'],
+        'text-size': ['match', tipo, 'locality', 15, 'region', 13, 11.5], 'text-max-width': 8 },
+      paint: { 'text-color': '#2f2f2f', 'text-halo-color': '#ffffff', 'text-halo-width': 1.6 } }),
+  ];
+}
+async function ativaMapaOffline(blob, chave) {
+  if (!protocolo) {
+    protocolo = new pmtiles.Protocol();
+    maplibregl.addProtocol('pmtiles', protocolo.tile);
+  }
+  const z = await abreZip(blob);
+  const meta = JSON.parse((await z.texto('mapa.json')) || '{}');
+  protocolo.add(new pmtiles.PMTiles(new FonteBlob(await z.blob('ruas.pmtiles'), 'ruas')));
+  protocolo.add(new pmtiles.PMTiles(new FonteBlob(await z.blob('relevo.pmtiles'), 'relevo')));
+  mapa.addSource('off-ruas', { type: 'vector', url: 'pmtiles://ruas', attribution: '© OpenStreetMap' });
+  mapa.addSource('off-relevo', { type: 'raster-dem', url: 'pmtiles://relevo', encoding: 'terrarium', tileSize: 256 });
+  // por cima dos satélites offline e por baixo da imagem da internet
+  const antes = mapa.getLayer('base-img') ? 'base-img' : mapa.getStyle().layers.find((l) => /^(cat-|drone-|sel|pontos-|med-)/.test(l.id))?.id;
+  for (const c of camadasRuas()) mapa.addLayer(c, antes);
+  mapaOff = { chave, nome: (meta.areas || []).join(', ') || 'área', mb: blob.size / 1e6 };
+  visibilidadeOffline();
+  mostraSatelites();
 }
 
 // ------------------------------------------------------------ estado
@@ -322,6 +407,13 @@ async function importaArquivo(arquivo) {
       return;
     }
     const teste = await abreZip(arquivo);
+    if (teste.tem('mapa.json')) {
+      aviso('Salvando mapa offline no aparelho…');
+      await dbGravar('mapa', arquivo);
+      try { await navigator.storage?.persist?.(); } catch { /* opcional */ }
+      location.reload();
+      return;
+    }
     if (!teste.tem('pacote.json')) throw new Error('Este .zip não é um pacote do monitor-earth.');
     aviso('Salvando pacote no aparelho…');
     await dbGravar('pacote', arquivo);
@@ -1046,7 +1138,7 @@ $('#busca').addEventListener('input', (e) => busca(e.target.value));
 $('#arquivo').onchange = (e) => importaArquivo(e.target.files[0]);
 $('#arquivo2').onchange = (e) => importaArquivo(e.target.files[0]);
 $('#btn-base').onclick = () => {
-  baseAtual = baseAtual === 'satelite' ? 'mapa' : 'satelite';
+  baseAtual = ORDEM_BASES[(ORDEM_BASES.indexOf(baseAtual) + 1) % ORDEM_BASES.length];
   gravarPref('me-base', baseAtual);
   aplicaBase();
   aviso(BASES[baseAtual].nome, 1200);
@@ -1095,6 +1187,9 @@ mapa.on('load', async () => {
         if (sat) await ativaSatelite(sat, k);
       }
     }
+    const mapaUrl = new URLSearchParams(location.search).get('mapa');
+    const mapaBlob = mapaUrl ? await (await fetch(mapaUrl)).blob() : await dbLer('mapa');
+    if (mapaBlob) await ativaMapaOffline(mapaBlob, mapaUrl ? null : 'mapa');
     mostraSatelites();
   } catch (e) {
     console.error(e);

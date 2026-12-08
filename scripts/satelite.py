@@ -78,6 +78,10 @@ def utm_para_lonlat(x, y, meridiano=-51.0):
     return meridiano + math.degrees(lon), math.degrees(lat)
 
 
+# nomes com acento estragado no shapefile -> nome certo
+NOMES_CERTOS = {"IIARA": "Içara"}
+
+
 def le_municipios(nomes):
     import difflib
     r = shapefile.Reader(str(LIMITES), encoding="utf-8", encodingErrors="replace")
@@ -91,7 +95,7 @@ def le_municipios(nomes):
             if perto:
                 print(f"  '{n}' -> usando '{todos[perto[0]]}' do shapefile")
                 k = perto[0]
-                apelido[k] = n
+                apelido[k] = NOMES_CERTOS.get(k, n)
         procurados.add(k)
     municipios = []  # (nome, anéis do município)
     for s in r.iterShapeRecords():
