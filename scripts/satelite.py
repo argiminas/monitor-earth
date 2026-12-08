@@ -295,6 +295,24 @@ def main():
     km2 = sum(1 for k in saida_tiles if k[0] == ZOOM_MAX) * (LADO / 2 ** ZOOM_MAX * math.cos(math.radians(sum(lats) / len(lats)))) ** 2 / 1e6
     print(f"\nArquivo: {destino}")
     print(f"Tamanho: {destino.stat().st_size / 1e6:.1f} MB  ({len(saida_tiles)} tiles, ~{km2:.0f} km² com 1 m)")
+    apaga_versoes_anteriores(destino, achados)
+
+
+def apaga_versoes_anteriores(destino, achados):
+    """Apaga satélites antigos da MESMA lista de cidades (áreas diferentes continuam)."""
+    from pmtiles.reader import MmapSource, Reader
+    alvo = {sem_acento(n) for n in achados}
+    for velho in SAIDA.glob("satelite_*.pmtiles"):
+        if velho == destino or velho.name.startswith("satelite_cbers_"):
+            continue
+        try:
+            with open(velho, "rb") as f:
+                cidades = Reader(MmapSource(f)).metadata().get("municipios", [])
+        except Exception:  # noqa: BLE001
+            continue
+        if {sem_acento(n) for n in cidades} == alvo:
+            velho.unlink()
+            print(f"Versão anterior apagada: {velho.name}")
 
 
 if __name__ == "__main__":

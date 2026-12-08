@@ -216,6 +216,15 @@ def main():
           f"relevo {tmp_rel.stat().st_size / 1e6:.1f} MB)")
     tmp_ruas.unlink()
     tmp_rel.unlink()
+    # só a versão nova fica (arquivo na saida e cache de ruas de datas antigas)
+    for velho in SAIDA.glob("mapa-offline_*.zip"):
+        if velho != destino:
+            velho.unlink()
+            print(f"Versão anterior apagada: {velho.name}")
+    import shutil
+    for pasta in CACHE_RUAS.glob("*"):
+        if pasta.is_dir() and pasta.name != ultimo.replace(".pmtiles", ""):
+            shutil.rmtree(pasta)
 
 
 if __name__ == "__main__":

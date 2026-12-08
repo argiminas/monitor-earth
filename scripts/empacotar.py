@@ -495,6 +495,11 @@ def main():
         print(f"  {k:<16} {v / 1e6:7.1f} MB")
     print(f"\nPacote: {destino}")
     print(f"Tamanho total: {destino.stat().st_size / 1e6:.1f} MB (o KMZ original tinha {kmz.stat().st_size / 1e6:.0f} MB)")
+    # só o pacote novo fica na pasta saida (as versões anteriores são apagadas)
+    for velho in SAIDA.glob("monitor-earth_*.zip"):
+        if velho != destino:
+            velho.unlink()
+            print(f"Versão anterior apagada: {velho.name}")
 
 
 if __name__ == "__main__":
