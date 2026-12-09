@@ -355,13 +355,69 @@ async function ativaBase(blob, chave) {
   baseOff = { chave, mb: blob.size / 1e6, gerado: (m.gerado || '').split('-').reverse().join('/') };
   mostraSatelites();
 }
+// ------------------------------------------------------------ cota (altitude do terreno, em metros)
+// Com internet: modelo de terreno da AWS no detalhe máximo (z15). Sem internet: o relevo da base offline
+// (z12). Os dois vêm do SRTM (satélite da NASA, ~30 m): a cota é aproximada (erro típico de 5 a 10 m).
+let relevoArq = null;
+async function alturaDoTile(png, px, py) {
+  const img = await createImageBitmap(png);
+  const c = document.createElement('canvas');
+  c.width = img.width; c.height = img.height;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(img, 0, 0);
+  const d = g.getImageData(0, 0, c.width, c.height).data;
+  const h = (x, y) => {
+    x = Math.max(0, Math.min(c.width - 1, x)); y = Math.max(0, Math.min(c.height - 1, y));
+    const i = (y * c.width + x) * 4;
+    return d[i] * 256 + d[i + 1] + d[i + 2] / 256 - 32768;
+  };
+  const x = px * c.width - 0.5, y = py * c.height - 0.5, x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+  return h(x0, y0) * (1 - fx) * (1 - fy) + h(x0 + 1, y0) * fx * (1 - fy) + h(x0, y0 + 1) * (1 - fx) * fy + h(x0 + 1, y0 + 1) * fx * fy;
+}
+function tileDe(lon, lat, z) {
+  const n = 2 ** z, la = lat * Math.PI / 180;
+  const fx = (lon + 180) / 360 * n, fy = (1 - Math.log(Math.tan(la) + 1 / Math.cos(la)) / Math.PI) / 2 * n;
+  return { x: Math.floor(fx), y: Math.floor(fy), px: fx - Math.floor(fx), py: fy - Math.floor(fy) };
+}
+async function cotaEm(lon, lat) {
+  if (navigator.onLine) {
+    try {
+      const t = tileDe(lon, lat, 15);
+      const ctl = new AbortController(), corte = setTimeout(() => ctl.abort(), 6000);
+      const r = await fetch(`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/15/${t.x}/${t.y}.png`, { signal: ctl.signal });
+      clearTimeout(corte);
+      if (r.ok) return { m: await alturaDoTile(await r.blob(), t.px, t.py), fonte: 'internet' };
+    } catch { /* sem internet boa: tenta o offline */ }
+  }
+  if (relevoArq) {
+    try {
+      const t = tileDe(lon, lat, 12);
+      const r = await relevoArq.getZxy(12, t.x, t.y);
+      if (r?.data) return { m: await alturaDoTile(new Blob([r.data], { type: 'image/png' }), t.px, t.py), fonte: 'offline' };
+    } catch { /* fora da área offline */ }
+  }
+  return null;
+}
+const cotaCalculando = new Set();
+async function preencheCota(p) {
+  if (p.cota != null || cotaCalculando.has(p.id)) return;
+  cotaCalculando.add(p.id);
+  const r = await cotaEm(p.lon, p.lat);
+  cotaCalculando.delete(p.id);
+  if (r && isFinite(r.m)) { p.cota = Math.round(r.m * 10) / 10; p.cotaFonte = r.fonte; salvaPontos(); }
+  else p.cotaFalhou = true;
+  // atualiza o balão se ele ainda estiver mostrando este ponto
+  if ($('#balao').classList.contains('aberto') && balaoPontoId === p.id) abreBalaoPonto(p.id, false, false);
+}
+
 async function ativaRuasRelevo(ruas, relevo, areas, tamanho, chave) {
   if (!protocolo) {
     protocolo = new pmtiles.Protocol();
     maplibregl.addProtocol('pmtiles', protocolo.tile);
   }
   protocolo.add(new pmtiles.PMTiles(new FonteBlob(ruas, 'ruas')));
-  protocolo.add(new pmtiles.PMTiles(new FonteBlob(relevo, 'relevo')));
+  relevoArq = new pmtiles.PMTiles(new FonteBlob(relevo, 'relevo'));
+  protocolo.add(relevoArq);
   mapa.addSource('off-ruas', { type: 'vector', url: 'pmtiles://ruas', attribution: '© OpenStreetMap' });
   mapa.addSource('off-relevo', { type: 'raster-dem', url: 'pmtiles://relevo', encoding: 'terrarium', tileSize: 256 });
   // por cima dos satélites offline e por baixo da imagem da internet
@@ -869,6 +925,7 @@ function busca(txt) {
 // ------------------------------------------------------------ balão
 function abreBalao(id, aproximar = false) {
   if (id < 0) return abreBalaoPonto(id, aproximar);
+  balaoPontoId = null;
   const r = nos.get(id);
   if (!r) return;
   $('#balao-titulo').textContent = r.no.n;
@@ -910,6 +967,7 @@ function abreBalao(id, aproximar = false) {
   centraNaAreaLivre(feats, { aproximar });
 }
 function fechaBalao() {
+  balaoPontoId = null;
   $('#balao').classList.remove('aberto');
   $('#balao').setAttribute('aria-hidden', 'true');
   mapa.getSource('sel')?.setData({ type: 'FeatureCollection', features: [] });
@@ -1136,9 +1194,13 @@ function tabelaDe(linhas) {
   }
   return tab;
 }
-function abreBalaoPonto(id, aproximar = false) {
+let balaoPontoId = null;
+function abreBalaoPonto(id, aproximar = false, centrar = true) {
   const p = pontos.find((x) => x.id === id);
   if (!p) return;
+  balaoPontoId = id;
+  const rolagem = centrar ? 0 : $('#balao-corpo').scrollTop;
+  if (p.cota == null && !p.cotaFalhou) preencheCota(p);
   $('#balao-titulo').textContent = p.n;
   $('#balao-caminho').textContent = 'PONTOS';
   const corpo = $('#balao-corpo');
@@ -1148,6 +1210,7 @@ function abreBalaoPonto(id, aproximar = false) {
     ['UTM E', fmtM(u.e)],
     ['UTM N', fmtM(u.n)],
     ['Fuso UTM', `${u.zona} ${u.hemi}`],
+    ['Cota (aprox.)', p.cota != null ? `${fmtN(p.cota, 1)} m` : p.cotaFalhou ? 'sem dados do terreno aqui' : 'calculando…'],
     ['Latitude', gms(p.lat, 'N', 'S')],
     ['Longitude', gms(p.lon, 'L', 'O')],
     ['Lat, Lon (decimal)', `${p.lat.toFixed(6)}, ${p.lon.toFixed(6)}`],
@@ -1168,7 +1231,8 @@ function abreBalaoPonto(id, aproximar = false) {
   mapa.getSource('sel')?.setData({ type: 'FeatureCollection', features: feats });
   $('#balao').classList.add('aberto');
   $('#balao').setAttribute('aria-hidden', 'false');
-  centraNaAreaLivre(feats, { aproximar });
+  if (centrar) centraNaAreaLivre(feats, { aproximar });
+  else $('#balao-corpo').scrollTop = rolagem;
 }
 
 // ------------------------------------------------------------ foto da tela (Compartilhar)
