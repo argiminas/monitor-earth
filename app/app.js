@@ -111,10 +111,109 @@ function aplicaBase() {
   const antes = camadas.find((l) => /^(cat-|drone-|sel|pontos-|med-)/.test(l.id))?.id;
   for (const [id, fonte] of Object.entries(b.fontes)) {
     mapa.addSource(id, fonte);
-    mapa.addLayer({ id, type: 'raster', source: id }, antes);
+    mapa.addLayer({ id, type: 'raster', source: id, paint: { 'raster-opacity-transition': { duration: 1200 } } }, antes);
   }
   visibilidadeOffline();
+  net.oculto = false;
+  aplicaNet(false);
 }
+
+// ------------------------------------------------------------ internet fraca → usa o offline
+// O satélite da internet fica por cima do offline. Se as imagens demoram para chegar (ou dão erro),
+// ele some devagar e aparece o offline; a cada 15 s o app testa a internet e, quando ela fica
+// boa de novo (2 testes rápidos seguidos), o satélite da internet volta devagar.
+const net = { ruim: !navigator.onLine, oculto: false, desde: 0, erros: [], lentos: [], bons: 0 };
+const LENTO_MS = 3500, ESPERA_MS = 6000;
+function temOffline() {
+  const c = mapa.getCenter();
+  return satelites.some((s) => s.caixa && c.lng >= s.caixa[0] && c.lng <= s.caixa[2] && c.lat >= s.caixa[1] && c.lat <= s.caixa[3]);
+}
+function aplicaNet(avisar = true) {
+  const esconder = net.ruim && temOffline();
+  if (esconder === net.oculto) return;
+  net.oculto = esconder;
+  const ids = ['base-img', 'base-rot'].filter((id) => mapa.getLayer(id));
+  if (esconder) {
+    for (const id of ids) mapa.setPaintProperty(id, 'raster-opacity', 0);
+    setTimeout(() => { if (net.oculto) for (const id of ids) mapa.getLayer(id) && mapa.setLayoutProperty(id, 'visibility', 'none'); }, 1300);
+    if (avisar) aviso('Internet fraca: usando o mapa offline', 2500);
+  } else {
+    // volta: carrega escondido e só aparece quando as imagens chegaram
+    for (const id of ids) { mapa.setPaintProperty(id, 'raster-opacity', 0); mapa.setLayoutProperty(id, 'visibility', 'visible'); }
+    const t0 = Date.now();
+    const mostra = () => {
+      if (net.oculto) return;
+      if (!mapa.isSourceLoaded('base-img') && Date.now() - t0 < 10000) return setTimeout(mostra, 300);
+      for (const id of ids) mapa.getLayer(id) && mapa.setPaintProperty(id, 'raster-opacity', 1);
+      if (avisar) aviso('Internet boa: satélite atualizado', 2000);
+    };
+    mostra();
+  }
+  mostraNet();
+}
+function mostraNet() {
+  const el = $('#info-net');
+  if (el) el.textContent = net.ruim ? 'Internet: fraca ou sem sinal — usando o que está no aparelho.' : 'Internet: boa — usando o satélite mais novo da internet.';
+}
+function marcaRuim() {
+  if (net.ruim) return;
+  net.ruim = true; net.bons = 0;
+  aplicaNet();
+}
+function marcaBoa() {
+  if (!net.ruim) return;
+  net.ruim = false; net.erros = []; net.lentos = []; net.desde = 0;
+  aplicaNet();
+}
+// imagens da internet que demoram (medido pelo próprio navegador)
+if ('PerformanceObserver' in window) {
+  try {
+    new PerformanceObserver((lista) => {
+      for (const r of lista.getEntries()) {
+        if (!/arcgisonline|openstreetmap\.org/.test(r.name)) continue;
+        net.lentos.push(r.duration > LENTO_MS ? 1 : 0);
+        if (net.lentos.length > 8) net.lentos.shift();
+        if (net.lentos.length >= 4 && net.lentos.reduce((a, b) => a + b, 0) >= net.lentos.length / 2) marcaRuim();
+      }
+    }).observe({ type: 'resource', buffered: false });
+  } catch { /* navegador antigo */ }
+}
+mapa.on('dataloading', (e) => { if (e.sourceId === 'base-img' && !net.desde) net.desde = Date.now(); });
+mapa.on('error', (e) => {
+  if (e.sourceId !== 'base-img' && e.sourceId !== 'base-rot') return;
+  const agora = Date.now();
+  net.erros = net.erros.filter((t) => agora - t < 10000).concat(agora);
+  if (net.erros.length >= 3) marcaRuim();
+});
+setInterval(() => {
+  if (!mapa.getSource('base-img')) return;
+  if (net.oculto || mapa.isSourceLoaded('base-img')) { net.desde = 0; return; }
+  if (net.desde && Date.now() - net.desde > ESPERA_MS) marcaRuim();
+}, 1000);
+mapa.on('moveend', () => { if (net.ruim) aplicaNet(false); });
+// teste da internet: baixa uma imagem do lugar onde o mapa está (sem usar a memória do navegador)
+async function testaNet() {
+  if (!net.ruim) return;
+  if (!navigator.onLine) { net.bons = 0; return; }
+  const c = mapa.getCenter(), z = Math.min(16, Math.max(3, Math.round(mapa.getZoom())));
+  const n = 2 ** z, x = Math.floor((c.lng + 180) / 360 * n);
+  const la = c.lat * Math.PI / 180, y = Math.floor((1 - Math.log(Math.tan(la) + 1 / Math.cos(la)) / Math.PI) / 2 * n);
+  const url = baseAtual === 'mapa' ? `https://tile.openstreetmap.org/${z}/${x}/${y}.png`
+    : `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}?t=${Date.now()}`;
+  const ctl = new AbortController(), t0 = Date.now();
+  const corte = setTimeout(() => ctl.abort(), 4000);
+  try {
+    const r = await fetch(url, { cache: 'no-store', signal: ctl.signal, mode: 'cors' });
+    await r.arrayBuffer();
+    const ok = r.ok && Date.now() - t0 < 2000;
+    net.bons = ok ? net.bons + 1 : 0;
+  } catch { net.bons = 0; }
+  clearTimeout(corte);
+  if (net.bons >= 2) marcaBoa();
+}
+setInterval(testaNet, 15000);
+window.addEventListener('offline', marcaRuim);
+window.addEventListener('online', () => { net.bons = 1; testaNet(); });
 // camadas guardadas no aparelho: aparecem por baixo da internet (sem internet, só elas)
 function visibilidadeOffline() {
   const ve = (id, sim) => mapa.getLayer(id) && mapa.setLayoutProperty(id, 'visibility', sim ? 'visible' : 'none');
@@ -148,14 +247,14 @@ async function ativaSatelite(blob, chaveDB) {
   const k = 's' + satelites.length;
   const arq = new pmtiles.PMTiles(new FonteBlob(blob, k));
   protocolo.add(arq);
-  await arq.getHeader();
+  const h = await arq.getHeader();
   const meta = await metaSatelite(blob);
   const camada = 'sat-off-' + k;
   mapa.addSource(camada, { type: 'raster', url: 'pmtiles://' + k, tileSize: 256 });
   const antes = mapa.getLayer('base-img') ? 'base-img' : mapa.getStyle().layers.find((l) => /^(cat-|drone-|sel)/.test(l.id))?.id;
   mapa.addLayer({ id: camada, type: 'raster', source: camada, paint: { 'raster-fade-duration': 0 } }, antes);
   if (baseAtual !== 'satelite') mapa.setLayoutProperty(camada, 'visibility', 'none');
-  satelites.push({ chave: chaveDB, nome: meta.nome, fonte: meta.fonte, mb: blob.size / 1e6, camada });
+  satelites.push({ chave: chaveDB, nome: meta.nome, fonte: meta.fonte, mb: blob.size / 1e6, camada, caixa: [h.minLon, h.minLat, h.maxLon, h.maxLat] });
   mostraSatelites();
 }
 function mostraSatelites() {
@@ -892,7 +991,10 @@ function paraUTM(lon, lat) {
   if (lat < 0) n += 10000000;
   return { e, n, zona, hemi: lat < 0 ? 'S' : 'N' };
 }
-const fmtN = (v, d = 2) => v.toLocaleString('pt-BR', { minimumFractionDigits: d, maximumFractionDigits: d });
+function fmtN(v, d = 2) {
+  const [i, f] = Math.abs(v).toFixed(d).split('.');
+  return (v < 0 ? '-' : '') + i.replace(/\B(?=(\d{3})+(?!\d))/g, '.') + (f ? ',' + f : '');
+}
 const fmtM = (v) => fmtN(v) + ' m';
 function gms(v, pos, neg) {
   const h = v < 0 ? neg : pos;
@@ -1088,8 +1190,7 @@ function ima(e) {
 
 const med = { modo: 'dist', a: null, b: null, raio: null, manual: null };
 function lerValor() {
-  let t = $('#regua-valor').value.trim().replace(/\s|m$/gi, '');
-  if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.');
+  const t = $('#regua-valor').value.replace(/[^\d,]/g, '').replace(',', '.');
   const v = parseFloat(t);
   return v > 0 ? v : null;
 }
@@ -1136,7 +1237,19 @@ function centraMedida() {
   const fora = pts.some((c) => { const q = mapa.project(c); return q.x < 20 || q.x > W - 70 || q.y < 70 || q.y > H - baixo - 20; });
   if (fora) centraNaAreaLivre([{ geometry: { type: 'MultiPoint', coordinates: pts } }], { baixo });
 }
+// 200000,5 vira 200.000,5 enquanto digita ("." digitado no fim vale como vírgula)
+function mascaraValor() {
+  const el = $('#regua-valor');
+  let t = el.value;
+  if (/\.$/.test(t) && !t.includes(',')) t = t.slice(0, -1) + ',';
+  t = t.replace(/[^\d,]/g, '');
+  const [i, ...r] = t.split(',');
+  const inteiro = i.replace(/^0+(?=\d)/, '').replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  const novo = r.length ? (inteiro || '0') + ',' + r.join('').slice(0, 2) : inteiro;
+  if (novo !== el.value) { el.value = novo; el.setSelectionRange(novo.length, novo.length); }
+}
 function aoDigitar() {
+  mascaraValor();
   const v = lerValor();
   med.manual = v;
   if (med.modo === 'dist' && med.a && med.b && v) med.b = geoDir(med.a, geoInv(med.a, med.b).az, v);
@@ -1218,6 +1331,9 @@ $('#btn-base').onclick = () => {
   aviso(BASES[baseAtual].nome, 1200);
 };
 $('#btn-local').onclick = () => gps.trigger();
+$('#btn-info').onclick = () => { mostraNet(); $('#janela-info').hidden = false; };
+$('#fecha-info').onclick = () => ($('#janela-info').hidden = true);
+$('#janela-info').onclick = (e) => { if (e.target.id === 'janela-info') e.currentTarget.hidden = true; };
 $('#btn-norte').onclick = () => mapa.easeTo({ bearing: 0, pitch: 0, duration: 500 });
 mapa.on('rotate', () => { $('#bussola').style.transform = `rotate(${-mapa.getBearing()}deg)`; });
 $('#btn-ponto').onclick = () => setFerramenta(ferramenta === 'ponto' ? null : 'ponto');
@@ -1240,6 +1356,23 @@ document.querySelectorAll('#regua [data-modo]').forEach((b) => (b.onclick = () =
   el.addEventListener('touchstart', (e) => { if (!el.querySelector('.corpo').scrollTop) y0 = e.touches[0].clientY; }, { passive: true });
   el.addEventListener('touchend', (e) => { if (y0 !== null && e.changedTouches[0].clientY - y0 > 70) fechaBalao(); y0 = null; });
 })();
+
+// ------------------------------------------------------------ faixa escura embaixo (iPhone)
+function ajustaAltura() {
+  const app = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+  let falta = 0;
+  if (app && screen.height && screen.width) {
+    const deitado = innerWidth > innerHeight;
+    const alturaTela = deitado ? Math.min(screen.width, screen.height) : Math.max(screen.width, screen.height);
+    falta = alturaTela - innerHeight;
+    if (falta < 0 || falta > 140) falta = 0;
+  }
+  document.documentElement.style.setProperty('--falta', falta + 'px');
+  mapa.resize();
+}
+ajustaAltura();
+addEventListener('resize', () => setTimeout(ajustaAltura, 50));
+addEventListener('orientationchange', () => setTimeout(ajustaAltura, 300));
 
 // ------------------------------------------------------------ início
 mapa.on('load', async () => {
@@ -1268,6 +1401,7 @@ mapa.on('load', async () => {
     const mapaBlob = mapaUrl ? await (await fetch(mapaUrl)).blob() : await dbLer('mapa');
     if (mapaBlob) await ativaMapaOffline(mapaBlob, mapaUrl ? null : 'mapa');
     mostraSatelites();
+    aplicaNet(false);
   } catch (e) {
     console.error(e);
     aviso('Erro ao abrir o satélite offline: ' + e.message, 6000);

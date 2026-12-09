@@ -64,8 +64,6 @@
   <header>
     <div>
       <h1>monitor<b>-earth</b></h1>
-      <p id="info-pacote">Nenhum pacote carregado</p>
-      <div id="info-satelite" class="info-sat">Base offline: nenhuma</div>
     </div>
     <button class="fechar" data-fecha="painel" aria-label="Fechar">✕</button>
   </header>
@@ -79,8 +77,24 @@
       <input id="arquivo" type="file" hidden>
       Importar pacote ou base offline
     </label>
+    <button id="btn-info" class="botao-sec info" aria-label="Arquivos no aparelho" title="Arquivos no aparelho">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg>
+    </button>
   </footer>
 </aside>
+
+<!-- arquivos guardados no aparelho -->
+<section id="janela-info" class="janela" hidden>
+  <div class="cartao">
+    <header>
+      <h2>Arquivos no aparelho</h2>
+      <button class="fechar" id="fecha-info" aria-label="Fechar">✕</button>
+    </header>
+    <p id="info-pacote">Nenhum pacote carregado</p>
+    <div id="info-satelite" class="info-sat">Base offline: nenhuma</div>
+    <p id="info-net" class="info-net"></p>
+  </div>
+</section>
 
 <!-- balão de informações -->
 <section id="balao" class="balao" aria-hidden="true">
