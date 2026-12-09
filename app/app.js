@@ -926,6 +926,7 @@ function busca(txt) {
 function abreBalao(id, aproximar = false) {
   if (id < 0) return abreBalaoPonto(id, aproximar);
   balaoPontoId = null;
+  $('#balao-compartilhar').hidden = false;
   const r = nos.get(id);
   if (!r) return;
   $('#balao-titulo').textContent = r.no.n;
@@ -981,7 +982,10 @@ mapa.on('click', (e) => {
     if (s.tipo) aviso('Colado ' + s.tipo, 1800);
     return criaPonto(s.c);
   }
-  if (ferramenta === 'regua') return cliqueRegua(e);
+  if (ferramenta === 'regua') {
+    if (Date.now() - fimDoArrasto < 500) return; // o toque que terminou um arrasto não conta como clique
+    return cliqueRegua(e);
+  }
   // toque fora do balão (ou do painel) só fecha; não abre outro item sem querer
   if ($('#balao').classList.contains('aberto')) return fechaBalao();
   if ($('#painel').classList.contains('aberto')) return fechaPainel();
@@ -1199,6 +1203,7 @@ function abreBalaoPonto(id, aproximar = false, centrar = true) {
   const p = pontos.find((x) => x.id === id);
   if (!p) return;
   balaoPontoId = id;
+  $('#balao-compartilhar').hidden = true; // o ponto já tem o botão Compartilhar embaixo
   const rolagem = centrar ? 0 : $('#balao-corpo').scrollTop;
   if (p.cota == null && !p.cotaFalhou) preencheCota(p);
   $('#balao-titulo').textContent = p.n;
@@ -1402,6 +1407,72 @@ function cliqueRegua(e) {
   atualizaRegua();
   centraMedida();
 }
+// ------- arrastar as pontas: depois de tocar, se o dedo continuar na tela dá para mover o ponto até o
+// lugar exato (com ímã). Também dá para pegar depois uma ponta já marcada (ou a borda do círculo).
+// Pontos colados na bolinha azul ficam gravados: se o GPS mudar depois, a medida não muda.
+const arrasto = { alvo: null, ultimo: null };
+let fimDoArrasto = 0;
+function pertoPx(c, P, r = 28) { const q = mapa.project(c); return Math.hypot(q.x - P.x, q.y - P.y) <= r; }
+function inicioArrasto(e) {
+  if (ferramenta !== 'regua' || !med.a) return;
+  if (e.originalEvent.touches && e.originalEvent.touches.length !== 1) return;
+  const P = e.point;
+  let alvo = null;
+  if (med.modo === 'dist') {
+    if (med.b && pertoPx(med.b, P)) alvo = 'b';
+    else if (med.b && pertoPx(med.a, P)) alvo = 'a';
+    else if (!med.b && !pertoPx(med.a, P, 12)) alvo = 'b'; // 2º toque: já cria e deixa arrastar
+  } else if (med.raio) {
+    const q = mapa.project(med.a), qb = mapa.project(geoDir(med.a, 90, med.raio));
+    const rpx = Math.hypot(qb.x - q.x, qb.y - q.y), d = Math.hypot(P.x - q.x, P.y - q.y);
+    if (d <= 24) alvo = 'a';
+    else if (Math.abs(d - rpx) <= 24) alvo = 'raio';
+  } else if (!pertoPx(med.a, P, 12)) alvo = 'raio'; // toque na borda: já cria e deixa arrastar
+  if (!alvo) return;
+  e.preventDefault();
+  mapa.dragPan.disable();
+  arrasto.alvo = alvo;
+  arrasto.ultimo = null;
+  moveArrasto(e);
+}
+function moveArrasto(e) {
+  if (!arrasto.alvo) return;
+  if (e.originalEvent.touches && e.originalEvent.touches.length !== 1) return;
+  const s = ima(e);
+  arrasto.ultimo = s;
+  if (arrasto.alvo === 'b') {
+    med.b = med.manual ? geoDir(med.a, geoInv(med.a, s.c).az, med.manual) : s.c;
+    if (!med.manual) escreveValor(geoInv(med.a, med.b).s);
+  } else if (arrasto.alvo === 'a') {
+    med.a = s.c;
+    if (med.modo === 'dist' && med.b) {
+      if (med.manual) med.b = geoDir(med.a, geoInv(med.a, med.b).az, med.manual);
+      else escreveValor(geoInv(med.a, med.b).s);
+    }
+  } else {
+    med.raio = geoInv(med.a, s.c).s;
+    med.manual = null;
+    escreveValor(med.raio);
+  }
+  desenhaMedida();
+}
+function terminaArrasto() {
+  if (!arrasto.alvo) return;
+  arrasto.alvo = null;
+  mapa.dragPan.enable();
+  fimDoArrasto = Date.now();
+  if (arrasto.ultimo?.tipo) aviso('Colado ' + arrasto.ultimo.tipo, 1600);
+  atualizaRegua();
+  centraMedida();
+}
+mapa.on('mousedown', inicioArrasto);
+mapa.on('touchstart', inicioArrasto);
+mapa.on('mousemove', moveArrasto);
+mapa.on('touchmove', moveArrasto);
+mapa.on('mouseup', terminaArrasto);
+mapa.on('touchend', terminaArrasto);
+mapa.on('touchcancel', terminaArrasto);
+
 function centraMedida() {
   const pts = [];
   if (med.a) pts.push(med.a);
@@ -1440,11 +1511,11 @@ function atualizaRegua(dica = true) {
   let t;
   if (dist) {
     if (!med.a) t = 'Toque no 1º ponto (ele cola em pontos, vértices, linhas e na bolinha azul do GPS).';
-    else if (!med.b) t = med.manual ? `Toque para indicar a direção dos ${fmtM(med.manual)}.` : 'Toque no 2º ponto ou digite a distância.';
-    else t = 'Toque de novo para uma nova medida.';
+    else if (!med.b) t = med.manual ? `Toque para indicar a direção dos ${fmtM(med.manual)}.` : 'Toque no 2º ponto (segure e arraste para acertar) ou digite a distância.';
+    else t = 'Arraste as pontas para acertar. Toque em outro lugar para nova medida.';
   } else if (!med.a) t = 'Toque no centro do círculo (cola em pontos, vértices, linhas e na bolinha azul do GPS).';
-  else if (!med.raio) t = 'Digite o raio em metros ou toque na borda.';
-  else t = 'Toque em outro lugar para mudar o centro.';
+  else if (!med.raio) t = 'Digite o raio ou toque na borda (segure e arraste para acertar).';
+  else t = 'Arraste a borda ou o centro para acertar. Toque fora para novo centro.';
   if (dica) $('#regua-dica').textContent = t;
   else $('#regua-dica').textContent = t;
   desenhaMedida();

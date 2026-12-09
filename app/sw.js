@@ -1,6 +1,6 @@
 /* monitor-earth — guarda o app no aparelho para funcionar sem internet.
    Os dados (pacote .zip) ficam no IndexedDB, não aqui. */
-const VERSAO = 'me-v17';
+const VERSAO = 'me-v18';
 const ARQUIVOS = [
   './', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest',
   'vendor/maplibre-gl.js', 'vendor/maplibre-gl.css', 'vendor/pmtiles.js',
