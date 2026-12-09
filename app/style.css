@@ -179,3 +179,6 @@ body:has(#regua:not([hidden])) .aviso { bottom: calc(var(--base) + 200px); }
   background: #141d27; pointer-events: none; }
 .painel::after { border-right: 1px solid var(--borda); }
 @media (min-width: 760px) { .balao::after { display: none; } }
+
+/* a bolinha azul do GPS não "engole" o toque: o toque vai para o mapa e o ímã gruda nela */
+.maplibregl-user-location-dot, .maplibregl-user-location-accuracy-circle { pointer-events: none !important; }

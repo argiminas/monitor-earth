@@ -978,7 +978,7 @@ mapa.on('click', (e) => {
   if (ferramenta === 'ponto') {
     const s = ima(e, 40);
     setFerramenta(null);
-    if (s.tipo) aviso('Colado no ' + s.tipo, 1800);
+    if (s.tipo) aviso('Colado ' + s.tipo, 1800);
     return criaPonto(s.c);
   }
   if (ferramenta === 'regua') return cliqueRegua(e);
@@ -1325,11 +1325,11 @@ function linhasDe(g) {
   if (t === 'MultiPolygon') return c.flat();
   return [];
 }
-function ima(e, raioGPS = 32) {
+function ima(e, raioGPS = 40) {
   const P = e.point, R = 24, RL = 16;
   if (posGPS) {
     const q = mapa.project(posGPS);
-    if (Math.hypot(q.x - P.x, q.y - P.y) <= raioGPS) return { c: posGPS.slice(), tipo: 'sua localização (GPS)' };
+    if (Math.hypot(q.x - P.x, q.y - P.y) <= raioGPS) return { c: posGPS.slice(), tipo: 'na sua localização (GPS)' };
   }
   const camadas = [...camadasClicaveis, 'pontos-pino'].filter((l) => mapa.getLayer(l));
   const ids = new Set(mapa.queryRenderedFeatures([[P.x - R, P.y - R], [P.x + R, P.y + R]], { layers: camadas }).map((f) => f.properties.id));
@@ -1345,7 +1345,7 @@ function ima(e, raioGPS = 32) {
         for (const c of linha) {
           const q = mapa.project(c);
           const d = Math.hypot(q.x - P.x, q.y - P.y);
-          if (d < dv) { dv = d; vert = { c, tipo: (ehPonto ? 'ponto ' : 'vértice de ') + nome }; }
+          if (d < dv) { dv = d; vert = { c, tipo: (ehPonto ? 'no ponto ' : 'no vértice de ') + nome }; }
           if (ant && !ehPonto) {
             const dx = q.x - ant.q.x, dy = q.y - ant.q.y;
             const t = Math.max(0, Math.min(1, ((P.x - ant.q.x) * dx + (P.y - ant.q.y) * dy) / (dx * dx + dy * dy || 1)));
@@ -1353,7 +1353,7 @@ function ima(e, raioGPS = 32) {
             if (ds < dl) {
               dl = ds;
               const m = mapa.unproject([ant.q.x + t * dx, ant.q.y + t * dy]);
-              lin = { c: [m.lng, m.lat], tipo: 'linha de ' + nome };
+              lin = { c: [m.lng, m.lat], tipo: 'na linha de ' + nome };
             }
           }
           ant = { q, c };
@@ -1378,7 +1378,7 @@ function limpaMedida() {
 }
 function cliqueRegua(e) {
   const s = ima(e);
-  if (s.tipo) aviso('Colado no ' + s.tipo, 1600);
+  if (s.tipo) aviso('Colado ' + s.tipo, 1800);
   if (med.modo === 'dist') {
     if (!med.a || med.b) {
       med.a = s.c; med.b = null;
@@ -1439,10 +1439,10 @@ function atualizaRegua(dica = true) {
   document.querySelectorAll('#regua [data-modo]').forEach((b) => b.classList.toggle('ativo', b.dataset.modo === med.modo));
   let t;
   if (dist) {
-    if (!med.a) t = 'Toque no 1º ponto (ele cola em pontos, vértices e linhas).';
+    if (!med.a) t = 'Toque no 1º ponto (ele cola em pontos, vértices, linhas e na bolinha azul do GPS).';
     else if (!med.b) t = med.manual ? `Toque para indicar a direção dos ${fmtM(med.manual)}.` : 'Toque no 2º ponto ou digite a distância.';
     else t = 'Toque de novo para uma nova medida.';
-  } else if (!med.a) t = 'Toque no centro do círculo (cola em pontos, vértices e linhas).';
+  } else if (!med.a) t = 'Toque no centro do círculo (cola em pontos, vértices, linhas e na bolinha azul do GPS).';
   else if (!med.raio) t = 'Digite o raio em metros ou toque na borda.';
   else t = 'Toque em outro lugar para mudar o centro.';
   if (dica) $('#regua-dica').textContent = t;
