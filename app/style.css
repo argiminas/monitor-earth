@@ -182,3 +182,14 @@ body:has(#regua:not([hidden])) .aviso { bottom: calc(var(--base) + 200px); }
 
 /* a bolinha azul do GPS não "engole" o toque: o toque vai para o mapa e o ímã gruda nela */
 .maplibregl-user-location-dot, .maplibregl-user-location-accuracy-circle { pointer-events: none !important; }
+
+/* atualização automática */
+.atualiza { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--borda); }
+.atualiza h3 { margin: 0 0 4px; font-size: 15px; }
+#atu-status { margin: 0 0 10px; color: var(--texto-2); font-size: 14px; }
+#atu-sem-chave { display: flex; flex-direction: column; gap: 8px; }
+#atu-chave { height: 44px; border-radius: 12px; border: 1px solid var(--borda); background: rgba(0,0,0,.3); color: var(--texto);
+  padding: 0 12px; font-size: 16px; outline: none; width: 100%; }
+.linha-atu { display: flex; gap: 8px; }
+.linha-atu .botao-sec, #atu-salvar { flex: 1 1 auto; min-height: 44px; color: var(--texto); font: inherit; font-weight: 600; padding: 0 12px; }
+.vazio-chave { width: 100%; margin-top: 10px; color: var(--texto); font: inherit; font-weight: 600; }

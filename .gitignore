@@ -1,4 +1,5 @@
-# DADOS DA ARGIMINAS NUNCA VÃO PARA O GITHUB (o repositório é público)
+# DADOS DA ARGIMINAS NUNCA VÃO PARA ESTE REPOSITÓRIO (ele é público). O pacote vai só para o
+# repositório PRIVADO argiminas/monitor-earth-dados, enviado pelo scripts/publicar_dados.py
 *.kmz
 *.kml
 *.zip

@@ -13,7 +13,7 @@
 <link rel="apple-touch-icon" href="icones/icone-180.png">
 <link rel="icon" href="icones/icone-192.png">
 <link rel="stylesheet" href="vendor/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=18">
+<link rel="stylesheet" href="style.css?v=19">
 </head>
 <body>
 <div id="mapa"></div>
@@ -92,6 +92,18 @@
     </header>
     <p id="info-pacote">Nenhum pacote carregado</p>
     <div id="info-satelite" class="info-sat">Base offline: nenhuma</div>
+    <div class="atualiza">
+      <h3>Atualização automática</h3>
+      <p id="atu-status"></p>
+      <div id="atu-sem-chave">
+        <input id="atu-chave" type="password" placeholder="Cole aqui a chave de leitura" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button id="atu-salvar" class="botao-sec">Salvar chave</button>
+      </div>
+      <div id="atu-com-chave" class="linha-atu">
+        <button id="atu-agora" class="botao-sec">Verificar agora</button>
+        <button id="atu-trocar" class="botao-sec">Trocar chave</button>
+      </div>
+    </div>
     <p id="info-net" class="info-net"></p>
     <p id="info-tela" class="info-tela"></p>
   </div>
@@ -124,11 +136,12 @@
       <input id="arquivo2" type="file" hidden>
       Importar pacote
     </label>
+    <button id="vazio-chave" class="botao-sec vazio-chave">Tenho a chave de atualização</button>
   </div>
 </div>
 
 <script src="vendor/maplibre-gl.js"></script>
 <script src="vendor/pmtiles.js"></script>
-<script src="app.js?v=18"></script>
+<script src="app.js?v=19"></script>
 </body>
 </html>

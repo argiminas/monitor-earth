@@ -434,6 +434,9 @@ INCLUIR_SATELITE = False
 
 def main():
     global INCLUIR_SATELITE
+    enviar = "--sem-enviar" not in sys.argv
+    if not enviar:
+        sys.argv.remove("--sem-enviar")
     if "--com-satelite" in sys.argv:
         INCLUIR_SATELITE = True
         sys.argv.remove("--com-satelite")
@@ -500,6 +503,10 @@ def main():
         if velho != destino:
             velho.unlink()
             print(f"Versão anterior apagada: {velho.name}")
+    # envia para o repositório privado: os celulares se atualizam sozinhos
+    if enviar:
+        from publicar_dados import publica
+        publica(destino)
 
 
 if __name__ == "__main__":

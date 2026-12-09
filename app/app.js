@@ -606,6 +606,7 @@ async function importaArquivo(arquivo) {
     if (!teste.tem('pacote.json')) throw new Error('Este .zip não é um pacote do monitor-earth.');
     aviso('Salvando pacote no aparelho…');
     await dbGravar('pacote', arquivo);
+    gravarPref('me-versao-dados', '');
     try { await navigator.storage?.persist?.(); } catch { /* opcional */ }
     location.reload();
   } catch (e) {
@@ -1579,7 +1580,7 @@ $('#btn-base').onclick = () => {
 };
 $('#btn-local').onclick = () => gps.trigger();
 $('#balao-compartilhar').onclick = () => compartilhaTela();
-$('#btn-info').onclick = () => { mostraNet(); $('#janela-info').hidden = false; };
+$('#btn-info').onclick = () => { mostraNet(); mostraAtualizacao(); $('#janela-info').hidden = false; };
 $('#fecha-info').onclick = () => ($('#janela-info').hidden = true);
 $('#janela-info').onclick = (e) => { if (e.target.id === 'janela-info') e.currentTarget.hidden = true; };
 $('#btn-norte').onclick = () => mapa.easeTo({ bearing: 0, pitch: 0, duration: 500 });
@@ -1694,7 +1695,116 @@ mapa.on('load', async () => {
     aviso('Erro ao abrir o pacote: ' + e.message, 6000);
     $('#vazio').hidden = false;
   }
+  mostraAtualizacao();
+  setTimeout(() => verificaAtualizacao(), 1500);
 });
+
+// ------------------------------------------------------------ atualização automática dos dados
+// O empacotar.bat (no computador) envia o pacote para o repositório PRIVADO argiminas/monitor-earth-dados.
+// Cada celular, com a "chave de leitura" colada uma vez, confere se há versão nova e baixa sozinho.
+// A chave só lê esse repositório; fica guardada só neste aparelho.
+const DADOS_TESTE = new URLSearchParams(location.search).get('dados'); // teste no PC: pasta com versao.json e pacote.zip
+const DADOS_API = 'https://api.github.com/repos/argiminas/monitor-earth-dados/contents/';
+const atu = { baixando: false, ultima: 0, status: '', recarregar: false };
+const chaveDados = () => lerPref('me-chave', '');
+function versaoAtual() { return lerPref('me-versao-dados', '') || pacote?.gerado || ''; }
+async function pedeDados(nome) {
+  const opc = { cache: 'no-store' };
+  if (!DADOS_TESTE) opc.headers = { Accept: 'application/vnd.github.raw', Authorization: 'Bearer ' + chaveDados() };
+  const r = await fetch((DADOS_TESTE || DADOS_API) + nome, opc);
+  if (r.status === 401 || r.status === 403 || r.status === 404) throw new Error('chave');
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r;
+}
+function statusAtu(txt) { atu.status = txt; mostraAtualizacao(); }
+function dataBR(iso) {
+  const d = new Date(iso);
+  return isNaN(d) ? iso : d.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+}
+async function verificaAtualizacao(manual = false) {
+  if (atu.baixando) return;
+  if (!DADOS_TESTE && !chaveDados()) { if (manual) statusAtu('Cole a chave de leitura abaixo para ligar a atualização.'); return; }
+  if (!navigator.onLine || (!manual && net.ruim)) { if (manual) statusAtu('Sem internet boa agora. Tenta de novo depois.'); return; }
+  atu.ultima = Date.now();
+  try {
+    if (manual) statusAtu('Verificando…');
+    const v = await (await pedeDados('versao.json')).json();
+    if (v.versao === versaoAtual()) { statusAtu(`Dados em dia (gerados em ${dataBR(v.versao)}).`); return; }
+    atu.baixando = true;
+    const total = v.bytes || 0;
+    const r = await pedeDados('pacote.zip');
+    const leitor = r.body?.getReader();
+    let blob;
+    if (leitor) {
+      const partes = [];
+      let recebido = 0, ultimoAviso = 0;
+      for (;;) {
+        const { done, value } = await leitor.read();
+        if (done) break;
+        partes.push(value);
+        recebido += value.length;
+        const pct = total ? Math.min(99, Math.floor(recebido / total * 100)) : null;
+        if (Date.now() - ultimoAviso > 400) {
+          ultimoAviso = Date.now();
+          const txt = `Baixando dados novos… ${pct !== null ? pct + '%' : (recebido / 1e6).toFixed(0) + ' MB'}`;
+          statusAtu(txt);
+          aviso(txt);
+        }
+      }
+      blob = new Blob(partes, { type: 'application/zip' });
+    } else blob = await r.blob();
+    if (total && blob.size !== total) throw new Error('download incompleto');
+    const zip = await abreZip(blob);
+    if (!zip.tem('pacote.json')) throw new Error('arquivo inválido');
+    await dbGravar('pacote', blob);
+    gravarPref('me-versao-dados', v.versao);
+    try { await navigator.storage?.persist?.(); } catch { /* opcional */ }
+    statusAtu(`Dados atualizados (gerados em ${dataBR(v.versao)}).`);
+    aplicaAtualizacao();
+  } catch (e) {
+    console.error(e);
+    if (e.message === 'chave') statusAtu('A chave não funcionou (errada, vencida ou sem acesso). Cole a chave de novo.');
+    else statusAtu('Não deu para atualizar agora (' + e.message + '). O app tenta de novo depois.');
+    if (manual || e.message === 'chave') aviso(atu.status, 5000);
+    else aviso('');
+  } finally {
+    atu.baixando = false;
+  }
+}
+// troca os dados sem atrapalhar: se a pessoa estiver usando (balão, régua, painel), espera ela sair do app
+function aplicaAtualizacao() {
+  const ocupado = $('#balao').classList.contains('aberto') || ferramenta || $('#painel').classList.contains('aberto') || !$('#janela-info').hidden;
+  if (!pacote || !ocupado || document.hidden) {
+    aviso('Dados atualizados! Abrindo…', 1500);
+    setTimeout(() => location.reload(), 1200);
+  } else {
+    atu.recarregar = true;
+    aviso('Dados novos baixados. Eles aparecem quando você fechar e abrir o app.', 5000);
+  }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && atu.recarregar) location.reload();
+  if (!document.hidden && Date.now() - atu.ultima > 10 * 60 * 1000) verificaAtualizacao();
+});
+addEventListener('online', () => setTimeout(() => verificaAtualizacao(), 3000));
+setInterval(() => verificaAtualizacao(), 30 * 60 * 1000);
+function mostraAtualizacao() {
+  const tem = !!chaveDados() || !!DADOS_TESTE;
+  $('#atu-com-chave').hidden = !tem;
+  $('#atu-sem-chave').hidden = tem;
+  $('#atu-status').textContent = atu.status || (tem ? `Ligada. Versão no aparelho: ${versaoAtual() ? dataBR(versaoAtual()) : 'nenhuma'}.` : 'Desligada: falta colar a chave de leitura.');
+}
+$('#atu-salvar').onclick = () => {
+  const k = $('#atu-chave').value.trim();
+  if (!/^(github_pat_|ghp_)[A-Za-z0-9_]{20,}$/.test(k)) { aviso('Essa chave não parece certa. Copie a chave inteira do GitHub.', 4000); return; }
+  gravarPref('me-chave', k);
+  $('#atu-chave').value = '';
+  statusAtu('Chave salva. Verificando…');
+  verificaAtualizacao(true);
+};
+$('#atu-trocar').onclick = () => { gravarPref('me-chave', ''); atu.status = ''; mostraAtualizacao(); $('#atu-chave').focus(); };
+$('#atu-agora').onclick = () => verificaAtualizacao(true);
+$('#vazio-chave').onclick = () => { $('#vazio').hidden = true; mostraNet(); $('#janela-info').hidden = false; $('#atu-chave').focus(); };
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').catch(() => { /* sem modo offline */ });
