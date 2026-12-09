@@ -153,6 +153,7 @@ function aplicaNet(avisar = true) {
 }
 function mostraNet() {
   const el = $('#info-net');
+  if ($('#info-tela')) $('#info-tela').textContent = tela.info;
   if (el) el.textContent = net.ruim ? 'Internet: fraca ou sem sinal — usando o que está no aparelho.' : 'Internet: boa — usando o satélite mais novo da internet.';
 }
 function marcaRuim() {
@@ -1358,15 +1359,31 @@ document.querySelectorAll('#regua [data-modo]').forEach((b) => (b.onclick = () =
 })();
 
 // ------------------------------------------------------------ faixa escura embaixo (iPhone)
+// No app instalado na tela de início, o iPhone/iPad às vezes entrega uma janela mais baixa que a tela
+// (falta exatamente a altura da barra de cima) e sobra uma faixa escura embaixo. Em vez de uma tabela
+// de modelos, o app mede a tela do próprio aparelho e a janela que recebeu, e estica tudo o que falta.
+// Assim vale para qualquer iPhone ou iPad, em pé ou deitado. Em tela dividida do iPad não mexe.
+const tela = { falta: 0, info: '' };
 function ajustaAltura() {
-  const app = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+  const app = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+  const sw = screen.width, sh = screen.height;
+  const deitado = innerWidth > innerHeight;
+  const largTela = deitado ? Math.max(sw, sh) : Math.min(sw, sh);
+  const altTela = deitado ? Math.min(sw, sh) : Math.max(sw, sh);
+  // onde termina de verdade algo "colado embaixo" (pega o defeito mesmo se innerHeight vier certo)
+  const sonda = document.createElement('div');
+  sonda.style.cssText = 'position:fixed;left:0;bottom:0;width:1px;height:1px;pointer-events:none;visibility:hidden';
+  document.body.appendChild(sonda);
+  const fimFixo = sonda.getBoundingClientRect().bottom;
+  sonda.remove();
+  const altJanela = Math.round(Math.min(innerHeight, document.documentElement.clientHeight || innerHeight, fimFixo || innerHeight));
   let falta = 0;
-  if (app && screen.height && screen.width) {
-    const deitado = innerWidth > innerHeight;
-    const alturaTela = deitado ? Math.min(screen.width, screen.height) : Math.max(screen.width, screen.height);
-    falta = alturaTela - innerHeight;
-    if (falta < 0 || falta > 140) falta = 0;
+  if (app && Math.abs(innerWidth - largTela) <= 2) {
+    falta = altTela - altJanela;
+    if (falta < 0 || falta > 160) falta = 0;
   }
+  tela.falta = falta;
+  tela.info = `Tela ${largTela}×${altTela} · janela ${innerWidth}×${altJanela} · ajuste ${falta}px${app ? '' : ' (navegador)'}`;
   document.documentElement.style.setProperty('--falta', falta + 'px');
   mapa.resize();
 }

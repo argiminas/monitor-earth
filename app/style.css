@@ -48,9 +48,9 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   color: var(--texto); padding: 0 12px; font-size: 16px; outline: none; }
 .busca input:focus { border-color: var(--acento-2); }
 .arvore { flex: 1; overflow: auto; padding: 0 8px 12px; -webkit-overflow-scrolling: touch; }
-.painel footer { display: flex; gap: 8px; padding: 12px 16px calc(var(--base) + 14px); border-top: 1px solid var(--borda); }
-.painel footer label { flex: 1; }
-.painel footer .info { flex: none; width: 48px; padding: 0; color: var(--texto); }
+.painel footer { display: flex; flex-direction: row; flex-wrap: nowrap; align-items: center; gap: 8px; padding: 12px 16px calc(var(--base) + 14px); border-top: 1px solid var(--borda); }
+.painel footer label { flex: 1 1 auto; min-width: 0; margin: 0; }
+.painel footer .info { flex: 0 0 48px; width: 48px; height: 44px; margin: 0; padding: 0; color: var(--texto); }
 .painel footer .info svg { width: 22px; height: 22px; }
 .painel header { align-items: center; }
 
@@ -157,3 +157,4 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .campo input:focus { border-color: #00e5ff; }
 .linha-regua .botao-sec { padding: 0 14px; color: var(--texto); }
 body:has(#regua:not([hidden])) .aviso { bottom: calc(var(--base) + 200px - var(--falta)); }
+.info-tela { margin: 8px 0 0; color: #5f6f80; font-size: 11px; }
