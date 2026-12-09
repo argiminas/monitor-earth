@@ -1475,29 +1475,32 @@ document.querySelectorAll('#regua [data-modo]').forEach((b) => (b.onclick = () =
 // (falta exatamente a altura da barra de cima) e sobra uma faixa escura embaixo. Em vez de uma tabela
 // de modelos, o app mede a tela do próprio aparelho e a janela que recebeu, e estica tudo o que falta.
 // Assim vale para qualquer iPhone ou iPad, em pé ou deitado. Em tela dividida do iPad não mexe.
+// O defeito do iPhone/iPad deixa faltando embaixo exatamente a altura da barra de cima (relógio).
+// O app mede essa barra (safe-area-inset-top) e só usa esse valor — nunca estica mais do que isso.
 const tela = { falta: 0, info: '' };
+function medeCSS(prop) {
+  const d = document.createElement('div');
+  d.style.cssText = `position:fixed;left:0;top:0;width:1px;height:${prop};pointer-events:none;visibility:hidden`;
+  document.body.appendChild(d);
+  const v = d.getBoundingClientRect().height;
+  d.remove();
+  return v;
+}
 function ajustaAltura() {
   const app = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
   const sw = screen.width, sh = screen.height;
   const deitado = innerWidth > innerHeight;
   const largTela = deitado ? Math.max(sw, sh) : Math.min(sw, sh);
   const altTela = deitado ? Math.min(sw, sh) : Math.max(sw, sh);
-  // onde termina de verdade algo "colado embaixo" (pega o defeito mesmo se innerHeight vier certo)
-  const sonda = document.createElement('div');
-  sonda.style.cssText = 'position:fixed;left:0;bottom:0;width:1px;height:1px;pointer-events:none;visibility:hidden';
-  document.body.appendChild(sonda);
-  const fimFixo = sonda.getBoundingClientRect().bottom;
-  sonda.remove();
+  const fimFixo = medeCSS('100%');
   const altJanela = Math.round(Math.min(innerHeight, document.documentElement.clientHeight || innerHeight, fimFixo || innerHeight));
+  const barraCima = window.__testeBarraCima ?? Math.round(medeCSS('env(safe-area-inset-top, 0px)'));
+  const sobra = altTela - altJanela;
   let falta = 0;
-  if (app && Math.abs(innerWidth - largTela) <= 2) {
-    falta = altTela - altJanela;
-    if (falta < 0 || falta > 160) falta = 0;
-  }
+  if (app && Math.abs(innerWidth - largTela) <= 2 && sobra > 8) falta = Math.min(sobra, barraCima);
   tela.falta = falta;
-  tela.info = `Tela ${largTela}×${altTela} · janela ${innerWidth}×${altJanela} · ajuste ${falta}px${app ? '' : ' (navegador)'}`;
+  tela.info = `Tela ${largTela}×${altTela} · janela ${innerWidth}×${innerHeight}/${document.documentElement.clientHeight}/${Math.round(fimFixo)} · barra ${barraCima} · ajuste ${falta}px${app ? '' : ' (navegador)'}`;
   document.documentElement.style.setProperty('--falta', falta + 'px');
-  // nesse defeito o iPhone também zera o espaço da barrinha de baixo: devolve (iPhone 34, iPad 20)
   document.documentElement.style.setProperty('--base-min', (falta ? (Math.min(sw, sh) >= 700 ? 20 : 34) : 0) + 'px');
   mapa.resize();
 }
