@@ -13,7 +13,7 @@
 <link rel="apple-touch-icon" href="icones/icone-180.png">
 <link rel="icon" href="icones/icone-192.png">
 <link rel="stylesheet" href="vendor/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=10">
+<link rel="stylesheet" href="style.css?v=11">
 </head>
 <body>
 <div id="mapa"></div>
@@ -105,7 +105,12 @@
       <span id="balao-caminho" class="caminho"></span>
       <h2 id="balao-titulo"></h2>
     </div>
-    <button class="fechar" data-fecha="balao" aria-label="Fechar">✕</button>
+    <div class="botoes-balao">
+      <button id="balao-compartilhar" class="fechar" aria-label="Compartilhar foto da tela" title="Compartilhar foto da tela">
+        <svg viewBox="0 0 24 24"><path d="M12 3v12M7.5 7.5 12 3l4.5 4.5"/><path d="M6 11H5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1h-1"/></svg>
+      </button>
+      <button class="fechar" data-fecha="balao" aria-label="Fechar">✕</button>
+    </div>
   </header>
   <div id="balao-corpo" class="corpo"></div>
 </section>
@@ -124,6 +129,6 @@
 
 <script src="vendor/maplibre-gl.js"></script>
 <script src="vendor/pmtiles.js"></script>
-<script src="app.js?v=10"></script>
+<script src="app.js?v=11"></script>
 </body>
 </html>

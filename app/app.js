@@ -93,10 +93,14 @@ const mapa = new maplibregl.Map({
   center: [-49.4, -28.4], zoom: 9,
   attributionControl: { compact: true },
   dragRotate: true, pitchWithRotate: false,
+  preserveDrawingBuffer: true, // permite tirar a foto da tela (Compartilhar)
 });
 mapa.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
 const gps = new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: true, showAccuracyCircle: true });
 mapa.addControl(gps, 'bottom-right');
+let posGPS = null; // última posição do GPS (bolinha azul)
+gps.on('geolocate', (e) => { posGPS = [e.coords.longitude, e.coords.latitude]; });
+gps.on('trackuserlocationend', () => { /* a bolinha continua no mapa */ });
 document.querySelector('.maplibregl-ctrl-geolocate')?.parentElement?.style.setProperty('display', 'none');
 
 function aplicaBase() {
@@ -705,6 +709,9 @@ const ICONES = {
   drone: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 16 5-5 4 4 3-3 6 6"/></svg>',
   linha: '<svg viewBox="0 0 24 24"><path d="M4 18 10 8l5 6 5-9"/></svg>',
   seta: '<svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>',
+  lapis: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4Z"/><path d="m13.5 6.5 4 4"/></svg>',
+  compartilhar: '<svg viewBox="0 0 24 24"><path d="M12 3v12M7.5 7.5 12 3l4.5 4.5"/><path d="M6 11H5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1h-1"/></svg>',
+  lixeira: '<svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>',
   pino: '<svg viewBox="0 0 24 24" style="color:#1e88e5"><path d="M12 22s-7-6.5-7-12a7 7 0 0 1 14 0c0 5.5-7 12-7 12Z" fill="#1e88e5" stroke="#fff" stroke-width="1.5"/><circle cx="12" cy="10" r="2.6" fill="#fff" stroke="none"/></svg>',
 };
 
@@ -737,7 +744,8 @@ function linhaNo(no, nivel) {
     `<button class="marca" data-e="${pasta ? estadoPasta(no) : ligado.get(no.id) ? '1' : '0'}" aria-label="Ligar/desligar"></button>` +
     `<span class="icone">${iconeDe(no)}</span>` +
     `<span class="nome"></span>` +
-    (pasta ? `<span class="qtd">${no.total.toLocaleString('pt-BR')}</span>` : '');
+    (pasta ? `<span class="qtd">${no.total.toLocaleString('pt-BR')}</span>` : '') +
+    (no.id === ID_PONTOS ? `<button class="lixeira-pasta" aria-label="Excluir pasta PONTOS" title="Excluir pasta PONTOS">${ICONES.lixeira}</button>` : '');
   div.querySelector('.nome').textContent = no.n;
   return div;
 }
@@ -784,6 +792,7 @@ function aoTocarArvore(ev) {
   if (!linha) return;
   const id = +linha.dataset.id;
   const r = nos.get(id);
+  if (ev.target.closest('.lixeira-pasta')) return excluiPastaPontos();
   if (ev.target.closest('.marca')) return alterna(id);
   if (r.no.t === 'f') {
     if (ev.target.closest('.seta') || ev.target.closest('.nome') || ev.target.closest('.icone')) {
@@ -908,7 +917,12 @@ function fechaBalao() {
 
 function area(b) { return (b[2] - b[0]) * (b[3] - b[1]); }
 mapa.on('click', (e) => {
-  if (ferramenta === 'ponto') { setFerramenta(null); return criaPonto([e.lngLat.lng, e.lngLat.lat]); }
+  if (ferramenta === 'ponto') {
+    const s = ima(e, 40);
+    setFerramenta(null);
+    if (s.tipo) aviso('Colado no ' + s.tipo, 1800);
+    return criaPonto(s.c);
+  }
   if (ferramenta === 'regua') return cliqueRegua(e);
   // toque fora do balão (ou do painel) só fecha; não abre outro item sem querer
   if ($('#balao').classList.contains('aberto')) return fechaBalao();
@@ -1090,6 +1104,29 @@ function excluiPonto(id) {
   fechaBalao();
   aviso(`${p.n} excluído`, 2000);
 }
+function renomeiaPonto(id) {
+  const p = pontos.find((x) => x.id === id);
+  if (!p) return;
+  const novo = (prompt('Novo nome do ponto:', p.n) || '').trim();
+  if (!novo || novo === p.n) return;
+  p.n = novo.slice(0, 80);
+  salvaPontos();
+  montaNoPontos();
+  atualizaPontos();
+  desenhaArvore();
+  abreBalaoPonto(id);
+}
+function excluiPastaPontos() {
+  if (!pontos.length || !confirm(`Excluir a pasta PONTOS com ${pontos.length === 1 ? '1 ponto' : pontos.length + ' pontos'}?\nIsso não pode ser desfeito.`)) return;
+  for (const p of pontos) { ligado.delete(p.id); limites.delete(p.id); }
+  pontos = [];
+  salvaPontos();
+  montaNoPontos();
+  atualizaPontos();
+  desenhaArvore();
+  fechaBalao();
+  aviso('Pasta PONTOS excluída', 2000);
+}
 function tabelaDe(linhas) {
   const tab = document.createElement('table');
   for (const [k, v] of linhas) {
@@ -1117,16 +1154,86 @@ function abreBalaoPonto(id, aproximar = false) {
     ['Datum', 'SIRGAS 2000'],
     ['Criado em', new Date(p.criado).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })],
   ]));
-  const b = document.createElement('button');
-  b.className = 'botao-excluir';
-  b.textContent = 'Excluir ponto';
-  b.onclick = () => excluiPonto(id);
-  corpo.appendChild(b);
+  const acoes = document.createElement('div');
+  acoes.className = 'acoes';
+  acoes.innerHTML =
+    `<button class="acao" data-a="ren">${ICONES.lapis}<span>Renomear</span></button>` +
+    `<button class="acao" data-a="comp">${ICONES.compartilhar}<span>Compartilhar</span></button>` +
+    `<button class="acao lixo" data-a="exc" aria-label="Excluir ponto" title="Excluir ponto">${ICONES.lixeira}</button>`;
+  acoes.querySelector('[data-a=ren]').onclick = () => renomeiaPonto(id);
+  acoes.querySelector('[data-a=comp]').onclick = () => compartilhaTela();
+  acoes.querySelector('[data-a=exc]').onclick = () => excluiPonto(id);
+  corpo.appendChild(acoes);
   const feats = [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [p.lon, p.lat] } }];
   mapa.getSource('sel')?.setData({ type: 'FeatureCollection', features: feats });
   $('#balao').classList.add('aberto');
   $('#balao').setAttribute('aria-hidden', 'false');
   centraNaAreaLivre(feats, { aproximar });
+}
+
+// ------------------------------------------------------------ foto da tela (Compartilhar)
+// Tira a foto do mapa (a parte visível acima do balão), põe embaixo o nome e as informações do
+// item aberto e abre a lista de apps do aparelho (WhatsApp, e-mail, Fotos…). Tudo feito na hora
+// do toque, porque o iPhone só abre o compartilhar logo depois de um toque.
+function compartilhaTela() {
+  try {
+    const gl = mapa.getCanvas();
+    const W = gl.clientWidth, H = gl.clientHeight, k = gl.width / W;
+    const balao = $('#balao');
+    const aberto = balao.classList.contains('aberto');
+    const estreito = W < 760;
+    const altMapa = aberto && estreito ? Math.max(200, H - balao.offsetHeight) : H;
+    const titulo = aberto ? $('#balao-titulo').textContent : 'monitor-earth';
+    const caminho = aberto ? $('#balao-caminho').textContent : '';
+    const linhas = [];
+    if (aberto) {
+      for (const tr of $('#balao-corpo').querySelectorAll('tr')) {
+        const [a, b] = tr.cells;
+        if (a && b && linhas.length < 9) linhas.push(`${a.textContent}: ${b.textContent}`);
+      }
+      const coord = $('#balao-corpo .coord');
+      if (coord && !linhas.length) linhas.push(...[...coord.children].map((c) => c.textContent));
+    }
+    const c = mapa.getCenter();
+    if (!linhas.length) linhas.push(`Centro: ${c.lat.toFixed(6)}, ${c.lng.toFixed(6)}`, textoUTM(c.lng, c.lat));
+    linhas.push('Foto em ' + new Date().toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }));
+    const L = 20, pad = 16, altTexto = pad * 2 + 26 + (caminho ? 18 : 0) + linhas.length * L;
+    const out = document.createElement('canvas');
+    out.width = Math.round(W * k); out.height = Math.round((altMapa + altTexto) * k);
+    const g = out.getContext('2d');
+    g.scale(k, k);
+    g.drawImage(gl, 0, 0, W * k, altMapa * k, 0, 0, W, altMapa);
+    if (posGPS) { // bolinha azul (ela não faz parte da imagem do mapa)
+      const q = mapa.project(posGPS);
+      if (q.y < altMapa) {
+        g.beginPath(); g.arc(q.x, q.y, 8, 0, 7); g.fillStyle = '#1da1f2'; g.fill();
+        g.lineWidth = 3; g.strokeStyle = '#fff'; g.stroke();
+      }
+    }
+    g.fillStyle = '#0f1720'; g.fillRect(0, altMapa, W, altTexto);
+    let y = altMapa + pad;
+    g.textBaseline = 'top';
+    if (caminho) { g.fillStyle = '#3ddc97'; g.font = '600 12px -apple-system, Segoe UI, Roboto, sans-serif'; g.fillText(caminho, pad, y, W - 2 * pad); y += 18; }
+    g.fillStyle = '#e8edf3'; g.font = '700 19px -apple-system, Segoe UI, Roboto, sans-serif'; g.fillText(titulo, pad, y, W - 2 * pad); y += 26;
+    g.fillStyle = '#b8c4d0'; g.font = '13px -apple-system, Segoe UI, Roboto, sans-serif';
+    for (const t of linhas) { g.fillText(t, pad, y, W - 2 * pad); y += L; }
+    const url = out.toDataURL('image/jpeg', 0.9);
+    const bin = atob(url.split(',')[1]);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const nome = (titulo.replace(/[^\w\- .À-ú]/g, '').trim() || 'mapa') + '.jpg';
+    const arq = new File([bytes], nome, { type: 'image/jpeg' });
+    if (navigator.canShare && navigator.canShare({ files: [arq] })) {
+      navigator.share({ files: [arq], title: titulo }).catch(() => { /* cancelado */ });
+    } else {
+      const a = document.createElement('a');
+      a.href = url; a.download = nome; a.click();
+      aviso('Foto salva', 2000);
+    }
+  } catch (err) {
+    console.error(err);
+    aviso('Não deu para tirar a foto: ' + err.message, 4000);
+  }
 }
 
 // ------------------------------------------------------------ ferramentas: Ponto e Régua/Círculo
@@ -1138,7 +1245,7 @@ function setFerramenta(f) {
   $('#regua').hidden = f !== 'regua';
   fechaBalao();
   fechaPainel();
-  if (f === 'ponto') aviso('Toque no mapa onde quer marcar o ponto');
+  if (f === 'ponto') aviso('Toque no mapa onde quer marcar o ponto (perto da bolinha azul, ele gruda na sua localização)');
   else aviso('');
   if (f !== 'regua') limpaMedida();
   else atualizaRegua();
@@ -1154,8 +1261,12 @@ function linhasDe(g) {
   if (t === 'MultiPolygon') return c.flat();
   return [];
 }
-function ima(e) {
+function ima(e, raioGPS = 32) {
   const P = e.point, R = 24, RL = 16;
+  if (posGPS) {
+    const q = mapa.project(posGPS);
+    if (Math.hypot(q.x - P.x, q.y - P.y) <= raioGPS) return { c: posGPS.slice(), tipo: 'sua localização (GPS)' };
+  }
   const camadas = [...camadasClicaveis, 'pontos-pino'].filter((l) => mapa.getLayer(l));
   const ids = new Set(mapa.queryRenderedFeatures([[P.x - R, P.y - R], [P.x + R, P.y + R]], { layers: camadas }).map((f) => f.properties.id));
   let vert = null, dv = R, lin = null, dl = RL;
@@ -1332,6 +1443,7 @@ $('#btn-base').onclick = () => {
   aviso(BASES[baseAtual].nome, 1200);
 };
 $('#btn-local').onclick = () => gps.trigger();
+$('#balao-compartilhar').onclick = () => compartilhaTela();
 $('#btn-info').onclick = () => { mostraNet(); $('#janela-info').hidden = false; };
 $('#fecha-info').onclick = () => ($('#janela-info').hidden = true);
 $('#janela-info').onclick = (e) => { if (e.target.id === 'janela-info') e.currentTarget.hidden = true; };
@@ -1385,6 +1497,8 @@ function ajustaAltura() {
   tela.falta = falta;
   tela.info = `Tela ${largTela}×${altTela} · janela ${innerWidth}×${altJanela} · ajuste ${falta}px${app ? '' : ' (navegador)'}`;
   document.documentElement.style.setProperty('--falta', falta + 'px');
+  // nesse defeito o iPhone também zera o espaço da barrinha de baixo: devolve (iPhone 34, iPad 20)
+  document.documentElement.style.setProperty('--base-min', (falta ? (Math.min(sw, sh) >= 700 ? 20 : 34) : 0) + 'px');
   mapa.resize();
 }
 ajustaAltura();
