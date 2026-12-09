@@ -203,12 +203,12 @@ async function testaNet() {
   const c = mapa.getCenter(), z = Math.min(16, Math.max(3, Math.round(mapa.getZoom())));
   const n = 2 ** z, x = Math.floor((c.lng + 180) / 360 * n);
   const la = c.lat * Math.PI / 180, y = Math.floor((1 - Math.log(Math.tan(la) + 1 / Math.cos(la)) / Math.PI) / 2 * n);
-  const url = baseAtual === 'mapa' ? `https://tile.openstreetmap.org/${z}/${x}/${y}.png`
+  const url = baseAtual === 'mapa' ? `https://tile.openstreetmap.org/${z}/${x}/${y}.png?t=${Date.now()}`
     : `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}?t=${Date.now()}`;
   const ctl = new AbortController(), t0 = Date.now();
   const corte = setTimeout(() => ctl.abort(), 4000);
   try {
-    const r = await fetch(url, { cache: 'no-store', signal: ctl.signal, mode: 'cors' });
+    const r = await fetch(url, { signal: ctl.signal, mode: 'cors' });
     await r.arrayBuffer();
     const ok = r.ok && Date.now() - t0 < 2000;
     net.bons = ok ? net.bons + 1 : 0;
@@ -1717,14 +1717,18 @@ const atu = { baixando: false, ultima: 0, status: '', statusBase: '', etapa: '',
 const chaveDados = () => lerPref('me-chave', '');
 function versaoAtual() { return lerPref('me-versao-dados', '') || pacote?.gerado || ''; }
 async function pedeDados(nome, ramo = 'main') {
-  const opc = { cache: 'no-store' };
+  // Sem "cache: no-store": o Safari do iPhone acrescenta o cabeçalho Cache-Control, que o GitHub
+  // recusa ("Load failed"). Para não pegar cópia velha, o endereço leva um número diferente (t=).
+  const opc = {};
   let url;
-  if (DADOS_TESTE) url = DADOS_TESTE + (ramo === 'base' ? 'base/' : '') + nome;
+  const t = 't=' + Date.now();
+  if (DADOS_TESTE) url = DADOS_TESTE + (ramo === 'base' ? 'base/' : '') + nome + '?' + t;
   else {
-    url = DADOS_API + nome + (ramo !== 'main' ? '?ref=' + ramo : '');
+    url = DADOS_API + nome + '?' + (ramo !== 'main' ? 'ref=' + ramo + '&' : '') + t;
     opc.headers = { Accept: 'application/vnd.github.raw', Authorization: 'Bearer ' + chaveDados() };
   }
-  const r = await fetch(url, opc);
+  let r;
+  try { r = await fetch(url, opc); } catch (e) { throw new Error(`${e.message} em ${nome}`); }
   if (r.status === 401 || r.status === 403) throw new Error('chave');
   if (r.status === 404) throw new Error(ramo === 'base' ? 'sem-base' : 'chave');
   if (!r.ok) throw new Error('HTTP ' + r.status);
