@@ -16,7 +16,7 @@
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 [hidden] { display: none !important; }
-html, body { margin: 0; height: 100%; overflow: hidden; background: var(--fundo); color: var(--texto);
+html, body { margin: 0; height: calc(100% + var(--falta)); /* o iPhone só pinta a faixa de baixo se a página for até lá */ overflow: hidden; background: var(--fundo); color: var(--texto);
   font: 15px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif; }
 #mapa { position: fixed; top: 0; left: 0; right: 0; bottom: calc(0px - var(--falta)); }
 button { font: inherit; color: inherit; }
