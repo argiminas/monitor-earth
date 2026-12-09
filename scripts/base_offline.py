@@ -30,7 +30,7 @@ ALTAMIRA = ("851.332", 5.0)  # processo ANM e faixa em km
 
 
 def main():
-    nomes = sys.argv[1:] or ["Urussanga"]
+    nomes = [a for a in sys.argv[1:] if not a.startswith("--")] or ["Urussanga"]
     inicio = time.time()
     # se uma rodada anterior parou no meio, as partes já prontas (da mesma lista de cidades) são reaproveitadas
     TEMP.mkdir(parents=True, exist_ok=True)
@@ -85,7 +85,10 @@ def main():
 
     print(f"\nArquivo: {destino}")
     print(f"Tamanho: {destino.stat().st_size / 1e6:.0f} MB  ·  {time.time() - inicio:.0f} s")
-    print("Suba este arquivo para a pasta PACOTES do Drive e importe UMA vez no iPhone.")
+    # envia para o repositório privado: os celulares instalam sozinhos
+    if "--sem-enviar" not in sys.argv:
+        from publicar_dados import publica_base
+        publica_base(destino)
 
 
 if __name__ == "__main__":

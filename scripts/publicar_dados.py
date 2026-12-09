@@ -1,12 +1,18 @@
 """
-monitor-earth — envia o pacote de dados para o repositório PRIVADO do GitHub
+monitor-earth — envia os dados para o repositório PRIVADO do GitHub
 (argiminas/monitor-earth-dados). Os celulares baixam de lá sozinhos.
 
-Chamado automaticamente pelo empacotar.py. Também dá para rodar sozinho
-(envia o pacote mais novo da pasta saida):  python publicar_dados.py
+- Pacote de dados (~41 MB): ramo "main"  → pacote.zip + versao.json
+  Chamado automaticamente pelo empacotar.py.
+- Base offline (~570 MB):  ramo "base"  → base.000, base.001… (partes de 90 MB) + versao.json
+  Chamado automaticamente pelo base_offline.py. O GitHub aceita no máximo 100 MB por arquivo,
+  por isso a base vai em partes; o celular baixa as partes e junta de novo.
 
-O repositório guarda só o pacote mais recente (o histórico é substituído a cada envio),
-para não crescer sem parar.
+Também dá para rodar sozinho (envia o mais novo da pasta saida):
+    python publicar_dados.py          → pacote de dados
+    python publicar_dados.py --base   → base offline
+
+Cada ramo guarda só a versão mais recente (o histórico é substituído a cada envio).
 """
 import datetime
 import json
@@ -20,6 +26,7 @@ PROJETO = Path(__file__).resolve().parent.parent
 SAIDA = PROJETO / "saida"
 PASTA = PROJETO / "satelite_cache" / "_publicar"   # pasta de trabalho (fora do git do app)
 REPO = "https://github.com/argiminas/monitor-earth-dados.git"
+PARTE = 90 * 1024 * 1024
 
 
 def git(*args):
@@ -29,7 +36,34 @@ def git(*args):
     return r.stdout
 
 
+def envia(ramo: str, preparar, versao: dict, rotulo: str) -> bool:
+    """preparar(pasta) grava os arquivos; depois tudo vai para o ramo (substituindo o anterior)."""
+    try:
+        shutil.rmtree(PASTA, ignore_errors=True)
+        PASTA.mkdir(parents=True, exist_ok=True)
+        arquivos = preparar(PASTA)
+        (PASTA / "versao.json").write_text(json.dumps(versao, ensure_ascii=False, indent=1), encoding="utf-8")
+        git("init", "-q", "-b", ramo)
+        git("add", *arquivos, "versao.json")
+        git("-c", "user.name=monitor-earth", "-c", "user.email=monitor-earth@users.noreply.github.com",
+            "commit", "-q", "-m", f"{rotulo} {versao['versao']}")
+        git("remote", "add", "origin", REPO)
+        git("push", "-q", "-f", "origin", ramo)
+    except FileNotFoundError:
+        print("[envio] O Git não está instalado neste computador. O arquivo ficou só na pasta saida.")
+        return False
+    except Exception as erro:
+        print(f"[envio] Não deu para enviar (sem internet?): {erro}")
+        print("        O arquivo está na pasta saida. Para tentar de novo, rode o publicar_dados.py.")
+        return False
+    finally:
+        shutil.rmtree(PASTA, ignore_errors=True)
+    print("Enviado! Os celulares baixam sozinhos na próxima vez que abrirem o app com internet.")
+    return True
+
+
 def publica(pacote: Path) -> bool:
+    """Pacote de dados (ramo main)."""
     pacote = Path(pacote)
     try:
         with zipfile.ZipFile(pacote) as z:
@@ -38,45 +72,70 @@ def publica(pacote: Path) -> bool:
         print(f"\n[envio] Pacote inválido, nada enviado: {erro}")
         return False
     versao = {
-        "app": "monitor-earth",
+        "app": "monitor-earth", "tipo": "pacote",
         "versao": meta.get("gerado") or datetime.datetime.now().isoformat(timespec="seconds"),
-        "arquivo": pacote.name,
-        "bytes": pacote.stat().st_size,
+        "arquivo": pacote.name, "bytes": pacote.stat().st_size,
         "enviado": datetime.datetime.now().isoformat(timespec="seconds"),
     }
-    print(f"\nEnviando para os celulares ({pacote.stat().st_size / 1e6:.0f} MB)…", flush=True)
+
+    def preparar(pasta):
+        shutil.copyfile(pacote, pasta / "pacote.zip")
+        (pasta / "README.md").write_text(
+            "Dados do monitor-earth (PRIVADO). Gerado pelo empacotar.bat — não editar à mão.\n"
+            "A base offline fica no ramo 'base'.\n", encoding="utf-8")
+        return ["pacote.zip", "README.md"]
+
+    print(f"\nEnviando o pacote para os celulares ({pacote.stat().st_size / 1e6:.0f} MB)…", flush=True)
+    return envia("main", preparar, versao, "Pacote")
+
+
+def publica_base(base: Path) -> bool:
+    """Base offline (ramo base), em partes de 90 MB."""
+    base = Path(base)
     try:
-        shutil.rmtree(PASTA, ignore_errors=True)
-        PASTA.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(pacote, PASTA / "pacote.zip")
-        (PASTA / "versao.json").write_text(json.dumps(versao, ensure_ascii=False, indent=1), encoding="utf-8")
-        (PASTA / "README.md").write_text(
-            "Dados do monitor-earth (PRIVADO). Gerado pelo empacotar.bat — não editar à mão.\n", encoding="utf-8")
-        git("init", "-q", "-b", "main")
-        git("add", "pacote.zip", "versao.json", "README.md")
-        git("-c", "user.name=monitor-earth", "-c", "user.email=monitor-earth@users.noreply.github.com",
-            "commit", "-q", "-m", f"Pacote {versao['versao']}")
-        git("remote", "add", "origin", REPO)
-        git("push", "-q", "-f", "origin", "main")
-    except FileNotFoundError:
-        print("[envio] O Git não está instalado neste computador. O pacote ficou só na pasta saida.")
-        return False
+        with zipfile.ZipFile(base) as z:
+            meta = json.loads(z.read("base.json"))
     except Exception as erro:
-        print(f"[envio] Não deu para enviar (sem internet?): {erro}")
-        print("        O pacote está na pasta saida. Para tentar de novo: python publicar_dados.py")
+        print(f"\n[envio] Base inválida, nada enviada: {erro}")
         return False
-    finally:
-        shutil.rmtree(PASTA, ignore_errors=True)
-    print("Enviado! Os celulares baixam sozinhos na próxima vez que abrirem o app com internet.")
-    return True
+    tamanho = base.stat().st_size
+    mtime = datetime.datetime.fromtimestamp(base.stat().st_mtime).isoformat(timespec="seconds")
+    partes = []
+
+    def preparar(pasta):
+        with open(base, "rb") as f:
+            i = 0
+            while True:
+                bloco = f.read(PARTE)
+                if not bloco:
+                    break
+                nome = f"base.{i:03d}"
+                (pasta / nome).write_bytes(bloco)
+                partes.append({"nome": nome, "bytes": len(bloco)})
+                i += 1
+        return [p["nome"] for p in partes]
+
+    versao = {
+        "app": "monitor-earth", "tipo": "base",
+        "versao": mtime,                       # muda sempre que a base é gerada de novo
+        "gerado": meta.get("gerado"), "areas": meta.get("areas"),
+        "arquivo": base.name, "bytes": tamanho, "partes": partes,
+        "enviado": datetime.datetime.now().isoformat(timespec="seconds"),
+    }
+    print(f"\nEnviando a base offline para os celulares ({tamanho / 1e6:.0f} MB, pode levar alguns minutos)…", flush=True)
+    return envia("base", preparar, versao, "Base")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1:
-        alvo = Path(sys.argv[1])
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    eh_base = "--base" in sys.argv
+    if args:
+        alvo = Path(args[0])
     else:
-        pacotes = sorted(SAIDA.glob("monitor-earth_*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
-        if not pacotes:
-            sys.exit("Nenhum pacote em saida/. Rode o empacotar.bat primeiro.")
-        alvo = pacotes[0]
-    sys.exit(0 if publica(alvo) else 1)
+        padrao = "base-offline_*.zip" if eh_base else "monitor-earth_*.zip"
+        achados = sorted(SAIDA.glob(padrao), key=lambda p: p.stat().st_mtime, reverse=True)
+        if not achados:
+            sys.exit(f"Nada em saida/ ({padrao}). Gere o arquivo primeiro.")
+        alvo = achados[0]
+    ok = publica_base(alvo) if eh_base else publica(alvo)
+    sys.exit(0 if ok else 1)

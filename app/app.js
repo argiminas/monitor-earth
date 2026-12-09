@@ -281,7 +281,11 @@ function mostraSatelites() {
       b.title = 'Apagar do aparelho';
       b.onclick = async () => {
         if (!confirm(`Apagar "${s.rotulo}: ${s.nome}" deste aparelho?\nPara ter de novo, é só importar o arquivo outra vez.`)) return;
-        await dbApagar(s.chave);
+        if (s.chave === 'base' || s.chave === 'base-partes') {
+          await apagaBaseLocal();
+          gravarPref('me-base-chaves', '[]'); gravarPref('me-versao-base', '');
+          gravarPref('me-base-off', '1'); // não baixa sozinha de novo (só em "Verificar agora")
+        } else await dbApagar(s.chave);
         location.reload();
       };
       linha.appendChild(b);
@@ -352,7 +356,7 @@ async function ativaBase(blob, chave) {
   }
   const ruas = await z.blob(m.ruas || 'ruas.pmtiles'), relevo = await z.blob(m.relevo || 'relevo.pmtiles');
   if (ruas && relevo) await ativaRuasRelevo(ruas, relevo, m.areas, ruas.size + relevo.size, null);
-  baseOff = { chave, mb: blob.size / 1e6, gerado: (m.gerado || '').split('-').reverse().join('/') };
+  baseOff = { chave, mb: blob.size / 1e6, gerado: (m.gerado || '').split('-').reverse().join('/'), geradoIso: m.gerado || '' };
   mostraSatelites();
 }
 // ------------------------------------------------------------ cota (altitude do terreno, em metros)
@@ -592,6 +596,8 @@ async function importaArquivo(arquivo) {
         if (k === 'satelite' || k === 'mapa' || k === 'base' || String(k).startsWith('sat:')) await dbApagar(k);
       }
       await dbGravar('base', arquivo);
+      for (const k of await dbChaves()) if (String(k).startsWith('basep:')) await dbApagar(k);
+      gravarPref('me-base-chaves', '[]'); gravarPref('me-versao-base', ''); gravarPref('me-base-off', '');
       try { await navigator.storage?.persist?.(); } catch { /* opcional */ }
       location.reload();
       return;
@@ -1655,8 +1661,10 @@ mapa.on('load', async () => {
   try {
     // satélite importado separado (.pmtiles); se o pacote também trouxer um, o do pacote vale
     const baseUrl = new URLSearchParams(location.search).get('base');
-    const base = baseUrl ? await (await fetch(baseUrl)).blob() : await dbLer('base');
-    if (base) await ativaBase(base, baseUrl ? null : 'base');
+    let base = baseUrl ? await (await fetch(baseUrl)).blob() : await dbLer('base');
+    let chaveBase = baseUrl ? null : 'base';
+    if (!base && !baseUrl) { base = await baseDasPartes(); chaveBase = 'base-partes'; }
+    if (base) await ativaBase(base, chaveBase);
     const satUrl = new URLSearchParams(location.search).get('satelite');
     if (satUrl) {
       // modo de teste no computador: ?satelite=a.pmtiles,b.pmtiles
@@ -1705,71 +1713,157 @@ mapa.on('load', async () => {
 // A chave só lê esse repositório; fica guardada só neste aparelho.
 const DADOS_TESTE = new URLSearchParams(location.search).get('dados'); // teste no PC: pasta com versao.json e pacote.zip
 const DADOS_API = 'https://api.github.com/repos/argiminas/monitor-earth-dados/contents/';
-const atu = { baixando: false, ultima: 0, status: '', recarregar: false };
+const atu = { baixando: false, ultima: 0, status: '', statusBase: '', etapa: '', recarregar: false };
 const chaveDados = () => lerPref('me-chave', '');
 function versaoAtual() { return lerPref('me-versao-dados', '') || pacote?.gerado || ''; }
-async function pedeDados(nome) {
+async function pedeDados(nome, ramo = 'main') {
   const opc = { cache: 'no-store' };
-  if (!DADOS_TESTE) opc.headers = { Accept: 'application/vnd.github.raw', Authorization: 'Bearer ' + chaveDados() };
-  const r = await fetch((DADOS_TESTE || DADOS_API) + nome, opc);
-  if (r.status === 401 || r.status === 403 || r.status === 404) throw new Error('chave');
+  let url;
+  if (DADOS_TESTE) url = DADOS_TESTE + (ramo === 'base' ? 'base/' : '') + nome;
+  else {
+    url = DADOS_API + nome + (ramo !== 'main' ? '?ref=' + ramo : '');
+    opc.headers = { Accept: 'application/vnd.github.raw', Authorization: 'Bearer ' + chaveDados() };
+  }
+  const r = await fetch(url, opc);
+  if (r.status === 401 || r.status === 403) throw new Error('chave');
+  if (r.status === 404) throw new Error(ramo === 'base' ? 'sem-base' : 'chave');
   if (!r.ok) throw new Error('HTTP ' + r.status);
   return r;
 }
 function statusAtu(txt) { atu.status = txt; mostraAtualizacao(); }
+function statusBase(txt) { atu.statusBase = txt; mostraAtualizacao(); }
 function dataBR(iso) {
   const d = new Date(iso);
   return isNaN(d) ? iso : d.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+}
+// baixa mostrando a porcentagem (feito/total contam o conjunto todo, para a base em partes)
+async function baixaComProgresso(r, rotulo, feito, total, mostra) {
+  const leitor = r.body?.getReader();
+  if (!leitor) return r.blob();
+  const partes = [];
+  let recebido = 0, ultimo = 0;
+  for (;;) {
+    const { done, value } = await leitor.read();
+    if (done) break;
+    partes.push(value);
+    recebido += value.length;
+    if (Date.now() - ultimo > 400) {
+      ultimo = Date.now();
+      const pct = total ? Math.min(99, Math.floor((feito + recebido) / total * 100)) : null;
+      const txt = `${rotulo}… ${pct !== null ? pct + '%' : ((feito + recebido) / 1e6).toFixed(0) + ' MB'}` +
+        (total > 100e6 ? ` (${((feito + recebido) / 1e6).toFixed(0)} de ${(total / 1e6).toFixed(0)} MB)` : '');
+      mostra(txt);
+      aviso(txt);
+    }
+  }
+  return new Blob(partes, { type: 'application/zip' });
 }
 async function verificaAtualizacao(manual = false) {
   if (atu.baixando) return;
   if (!DADOS_TESTE && !chaveDados()) { if (manual) statusAtu('Cole a chave de leitura abaixo para ligar a atualização.'); return; }
   if (!navigator.onLine || (!manual && net.ruim)) { if (manual) statusAtu('Sem internet boa agora. Tenta de novo depois.'); return; }
   atu.ultima = Date.now();
+  atu.baixando = true;
+  let novo = false;
   try {
-    if (manual) statusAtu('Verificando…');
-    const v = await (await pedeDados('versao.json')).json();
-    if (v.versao === versaoAtual()) { statusAtu(`Dados em dia (gerados em ${dataBR(v.versao)}).`); return; }
-    atu.baixando = true;
-    const total = v.bytes || 0;
-    const r = await pedeDados('pacote.zip');
-    const leitor = r.body?.getReader();
-    let blob;
-    if (leitor) {
-      const partes = [];
-      let recebido = 0, ultimoAviso = 0;
-      for (;;) {
-        const { done, value } = await leitor.read();
-        if (done) break;
-        partes.push(value);
-        recebido += value.length;
-        const pct = total ? Math.min(99, Math.floor(recebido / total * 100)) : null;
-        if (Date.now() - ultimoAviso > 400) {
-          ultimoAviso = Date.now();
-          const txt = `Baixando dados novos… ${pct !== null ? pct + '%' : (recebido / 1e6).toFixed(0) + ' MB'}`;
-          statusAtu(txt);
-          aviso(txt);
-        }
-      }
-      blob = new Blob(partes, { type: 'application/zip' });
-    } else blob = await r.blob();
-    if (total && blob.size !== total) throw new Error('download incompleto');
-    const zip = await abreZip(blob);
-    if (!zip.tem('pacote.json')) throw new Error('arquivo inválido');
-    await dbGravar('pacote', blob);
-    gravarPref('me-versao-dados', v.versao);
-    try { await navigator.storage?.persist?.(); } catch { /* opcional */ }
-    statusAtu(`Dados atualizados (gerados em ${dataBR(v.versao)}).`);
-    aplicaAtualizacao();
+    novo = await atualizaPacote(manual);
+    novo = (await atualizaBase(manual)) || novo;
   } catch (e) {
     console.error(e);
     if (e.message === 'chave') statusAtu('A chave não funcionou (errada, vencida ou sem acesso). Cole a chave de novo.');
+    else if (atu.etapa === 'base') statusBase('Não deu para baixar a base agora (' + e.message + '). Continua de onde parou na próxima vez.');
     else statusAtu('Não deu para atualizar agora (' + e.message + '). O app tenta de novo depois.');
-    if (manual || e.message === 'chave') aviso(atu.status, 5000);
+    if (manual || e.message === 'chave') aviso(atu.etapa === 'base' ? atu.statusBase : atu.status, 5000);
     else aviso('');
   } finally {
     atu.baixando = false;
   }
+  if (novo) aplicaAtualizacao();
+}
+async function atualizaPacote(manual) {
+  atu.etapa = 'pacote';
+  if (manual) statusAtu('Verificando…');
+  const v = await (await pedeDados('versao.json')).json();
+  if (v.versao === versaoAtual()) { statusAtu(`Dados em dia (gerados em ${dataBR(v.versao)}).`); return false; }
+  const blob = await baixaComProgresso(await pedeDados('pacote.zip'), 'Baixando dados novos', 0, v.bytes || 0, statusAtu);
+  if (v.bytes && blob.size !== v.bytes) throw new Error('download incompleto');
+  const zip = await abreZip(blob);
+  if (!zip.tem('pacote.json')) throw new Error('arquivo inválido');
+  await dbGravar('pacote', blob);
+  gravarPref('me-versao-dados', v.versao);
+  try { await navigator.storage?.persist?.(); } catch { /* opcional */ }
+  statusAtu(`Dados atualizados (gerados em ${dataBR(v.versao)}).`);
+  return true;
+}
+
+// ---- base offline (satélite, ruas e relevo, ~570 MB): vem em partes de 90 MB, guardadas uma a uma.
+// Se a internet cair no meio, na próxima vez continua da parte que faltou. Só troca a base antiga
+// quando a nova chegou inteira.
+const chavesBase = () => { try { return JSON.parse(lerPref('me-base-chaves', '[]')) || []; } catch { return []; } };
+async function baseDasPartes() {
+  const ks = chavesBase();
+  if (!ks.length) return null;
+  const partes = [];
+  for (const k of ks) { const b = await dbLer(k); if (!b) return null; partes.push(b); }
+  return new Blob(partes, { type: 'application/zip' });
+}
+async function apagaBaseLocal(manterVersao = null) {
+  for (const k of await dbChaves()) {
+    const t = String(k);
+    if (t.startsWith('basep:') && !(manterVersao && t.startsWith('basep:' + manterVersao + ':'))) await dbApagar(k);
+    if (k === 'base' || k === 'satelite' || k === 'mapa' || t.startsWith('sat:')) await dbApagar(k);
+  }
+}
+async function atualizaBase(manual) {
+  atu.etapa = 'base';
+  if (lerPref('me-base-off', '') === '1' && !manual) return false; // a pessoa apagou a base de propósito
+  let v;
+  try { v = await (await pedeDados('versao.json', 'base')).json(); } catch (e) {
+    if (e.message === 'sem-base') { statusBase('Base offline ainda não foi enviada pelo computador.'); return false; }
+    throw e;
+  }
+  const instalada = lerPref('me-versao-base', '');
+  // base importada à mão (pelo Drive) que é a mesma do servidor: não baixa de novo
+  if (!instalada && baseOff?.geradoIso && baseOff.geradoIso === v.gerado && Math.abs(baseOff.mb * 1e6 - v.bytes) < 1e5) {
+    gravarPref('me-versao-base', v.versao);
+  }
+  if (lerPref('me-versao-base', '') === v.versao) {
+    statusBase(`Base offline em dia (${(v.bytes / 1e6).toFixed(0)} MB).`);
+    return false;
+  }
+  gravarPref('me-base-off', '');
+  // espaço: se não couber a nova junto com a antiga, apaga a antiga antes
+  try {
+    const est = await navigator.storage?.estimate?.();
+    if (est && est.quota && est.quota - est.usage < v.bytes * 1.05) {
+      statusBase('Pouco espaço: apagando a base antiga para caber a nova…');
+      await apagaBaseLocal(v.versao);
+      gravarPref('me-base-chaves', '[]'); gravarPref('me-versao-base', '');
+    }
+  } catch { /* sem estimativa: segue */ }
+  const prefixo = 'basep:' + v.versao + ':';
+  const chaves = [], partes = [];
+  let feito = 0;
+  for (let i = 0; i < v.partes.length; i++) {
+    const p = v.partes[i], k = prefixo + i;
+    let b = await dbLer(k);
+    if (!b || b.size !== p.bytes) {
+      b = await baixaComProgresso(await pedeDados(p.nome, 'base'), 'Baixando base offline', feito, v.bytes, statusBase);
+      if (b.size !== p.bytes) throw new Error('parte incompleta');
+      await dbGravar(k, b);
+      b = await dbLer(k); // usa a cópia guardada (não fica tudo na memória)
+    }
+    chaves.push(k); partes.push(b);
+    feito += p.bytes;
+  }
+  const blob = new Blob(partes, { type: 'application/zip' });
+  if (!(await abreZip(blob)).tem('base.json')) throw new Error('base inválida');
+  await apagaBaseLocal(v.versao); // tira a antiga (e restos de outras versões)
+  gravarPref('me-base-chaves', JSON.stringify(chaves));
+  gravarPref('me-versao-base', v.versao);
+  try { await navigator.storage?.persist?.(); } catch { /* opcional */ }
+  statusBase(`Base offline atualizada (${(v.bytes / 1e6).toFixed(0)} MB).`);
+  return true;
 }
 // troca os dados sem atrapalhar: se a pessoa estiver usando (balão, régua, painel), espera ela sair do app
 function aplicaAtualizacao() {
@@ -1792,7 +1886,8 @@ function mostraAtualizacao() {
   const tem = !!chaveDados() || !!DADOS_TESTE;
   $('#atu-com-chave').hidden = !tem;
   $('#atu-sem-chave').hidden = tem;
-  $('#atu-status').textContent = atu.status || (tem ? `Ligada. Versão no aparelho: ${versaoAtual() ? dataBR(versaoAtual()) : 'nenhuma'}.` : 'Desligada: falta colar a chave de leitura.');
+  $('#atu-status').textContent = atu.status || (tem ? `Ligada. Dados no aparelho: ${versaoAtual() ? dataBR(versaoAtual()) : 'nenhum'}.` : 'Desligada: falta colar a chave de leitura.');
+  $('#atu-base').textContent = tem ? (atu.statusBase || (lerPref('me-versao-base', '') ? 'Base offline instalada.' : baseOff ? 'Base offline importada à mão.' : 'Base offline: ainda não baixada.')) : '';
 }
 $('#atu-salvar').onclick = () => {
   const k = $('#atu-chave').value.trim();
