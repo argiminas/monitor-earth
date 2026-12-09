@@ -826,7 +826,7 @@ function centraNaAreaLivre(feats, { aproximar = false, baixo = null } = {}) {
   const largo = W >= 760 && baixo === null;
   const pad = {
     top: 70, left: 24,
-    bottom: (largo ? 16 : baixo ?? el.offsetHeight) + 24,
+    bottom: (largo ? 16 : baixo ?? el.offsetHeight) + 24 + tela.falta,
     right: largo ? el.offsetWidth + 40 : 70,
   };
   const livreW = Math.max(40, W - pad.left - pad.right), livreH = Math.max(40, H - pad.top - pad.bottom);
@@ -1182,7 +1182,7 @@ function compartilhaTela() {
     const balao = $('#balao');
     const aberto = balao.classList.contains('aberto');
     const estreito = W < 760;
-    const altMapa = aberto && estreito ? Math.max(200, H - balao.offsetHeight) : H;
+    const altMapa = Math.max(200, (aberto && estreito ? H - balao.offsetHeight : H) - tela.falta);
     const titulo = aberto ? $('#balao-titulo').textContent : 'monitor-earth';
     const caminho = aberto ? $('#balao-caminho').textContent : '';
     const linhas = [];
@@ -1344,7 +1344,7 @@ function centraMedida() {
   if (med.modo === 'dist' && med.b) pts.push(med.b);
   if (med.modo === 'circ' && med.a && med.raio) for (const az of [0, 90, 180, 270]) pts.push(geoDir(med.a, az, med.raio));
   if (pts.length < 2) return;
-  const baixo = $('#regua').offsetHeight + 34;
+  const baixo = $('#regua').offsetHeight + 34 + tela.falta;
   const H = mapa.getContainer().clientHeight, W = mapa.getContainer().clientWidth;
   const fora = pts.some((c) => { const q = mapa.project(c); return q.x < 20 || q.x > W - 70 || q.y < 70 || q.y > H - baixo - 20; });
   if (fora) centraNaAreaLivre([{ geometry: { type: 'MultiPoint', coordinates: pts } }], { baixo });
@@ -1497,11 +1497,12 @@ function ajustaAltura() {
   const barraCima = window.__testeBarraCima ?? Math.round(medeCSS('env(safe-area-inset-top, 0px)'));
   const sobra = altTela - altJanela;
   let falta = 0;
-  if (app && Math.abs(innerWidth - largTela) <= 2 && sobra > 8) falta = Math.min(sobra, barraCima);
+  if (app && Math.abs(innerWidth - largTela) <= 2 && sobra > 8 && sobra <= 160) falta = sobra;
   tela.falta = falta;
   tela.info = `Tela ${largTela}×${altTela} · janela ${innerWidth}×${innerHeight}/${document.documentElement.clientHeight}/${Math.round(fimFixo)} · barra ${barraCima} · ajuste ${falta}px${app ? '' : ' (navegador)'}`;
   document.documentElement.style.setProperty('--falta', falta + 'px');
-  document.documentElement.style.setProperty('--base-min', (falta ? (Math.min(sw, sh) >= 700 ? 20 : 34) : 0) + 'px');
+  // com o defeito, a área que o iPhone mostra já termina acima da barrinha de início: não precisa de folga extra
+  document.documentElement.style.setProperty('--base', falta ? '8px' : 'env(safe-area-inset-bottom, 0px)');
   mapa.resize();
 }
 ajustaAltura();
