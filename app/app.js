@@ -1716,10 +1716,10 @@ const DADOS_API = 'https://api.github.com/repos/argiminas/monitor-earth-dados/co
 const atu = { baixando: false, ultima: 0, status: '', statusBase: '', etapa: '', recarregar: false };
 const chaveDados = () => lerPref('me-chave', '');
 function versaoAtual() { return lerPref('me-versao-dados', '') || pacote?.gerado || ''; }
-async function pedeDados(nome, ramo = 'main') {
+async function pedeDados(nome, ramo = 'main', sinal = null) {
   // Sem "cache: no-store": o Safari do iPhone acrescenta o cabeçalho Cache-Control, que o GitHub
   // recusa ("Load failed"). Para não pegar cópia velha, o endereço leva um número diferente (t=).
-  const opc = {};
+  const opc = sinal ? { signal: sinal } : {};
   let url;
   const t = 't=' + Date.now();
   if (DADOS_TESTE) url = DADOS_TESTE + (ramo === 'base' ? 'base/' : '') + nome + '?' + t;
@@ -1762,12 +1762,90 @@ async function baixaComProgresso(r, rotulo, feito, total, mostra) {
   }
   return new Blob(partes, { type: 'application/zip' });
 }
+// ---- motor de download: partes pequenas (8 MB), 3 ao mesmo tempo, cada uma guardada assim que chega.
+// Se uma parte travar (20 s sem receber nada) ou cair, só ELA é baixada de novo, sozinha, até 8 vezes.
+const espera = ms => new Promise(r => setTimeout(r, ms));
+async function baixaParte(nome, ramo, bytes, conta, parado) {
+  for (let tentativa = 1; ; tentativa++) {
+    const ctl = new AbortController();
+    let vigia, recebido = 0;
+    const rearma = () => { clearTimeout(vigia); vigia = setTimeout(() => ctl.abort(), 20000); };
+    try {
+      rearma();
+      const r = await pedeDados(nome, ramo, ctl.signal);
+      const leitor = r.body?.getReader();
+      let blob;
+      if (leitor) {
+        const pedacos = [];
+        for (;;) {
+          const { done, value } = await leitor.read();
+          if (done) break;
+          pedacos.push(value); recebido += value.length; conta(value.length); rearma();
+          if (parado()) { ctl.abort(); throw new Error('parado'); }
+        }
+        blob = new Blob(pedacos);
+      } else { blob = await r.blob(); recebido = blob.size; conta(blob.size); }
+      clearTimeout(vigia);
+      if (blob.size !== bytes) throw new Error('parte incompleta');
+      return blob;
+    } catch (e) {
+      clearTimeout(vigia);
+      conta(-recebido);
+      if (e.message === 'chave' || e.message === 'sem-base' || parado()) throw e;
+      if (tentativa >= 8) throw new Error('internet instável');
+      atu.oscilou = true;
+      while (!navigator.onLine || document.hidden) await espera(2000); // espera a internet / o app voltar
+      await espera(Math.min(20000, 1000 * 2 ** tentativa));
+    }
+  }
+}
+async function baixaPartes(lista, ramo, prefixo, total, rotulo, mostra) {
+  const blobs = new Array(lista.length);
+  let feito = 0, ultimo = 0, erro = null;
+  for (let i = 0; i < lista.length; i++) {
+    const b = await dbLer(prefixo + i);
+    if (b && b.size === lista[i].bytes) { blobs[i] = b; feito += b.size; }
+  }
+  const conta = n => {
+    feito += n;
+    if (Date.now() - ultimo < 500) return;
+    ultimo = Date.now();
+    const pct = Math.min(99, Math.floor(feito / total * 100));
+    const txt = `${rotulo}… ${pct}%` + (total > 100e6 ? ` (${(feito / 1e6).toFixed(0)} de ${(total / 1e6).toFixed(0)} MB)` : '') +
+      (atu.oscilou ? ' · internet oscilou, continuando' : '');
+    mostra(txt); aviso(txt);
+  };
+  let prox = 0;
+  const trabalhador = async () => {
+    while (!erro && prox < lista.length) {
+      const i = prox++;
+      if (blobs[i]) continue;
+      try {
+        const b = await baixaParte(lista[i].nome, ramo, lista[i].bytes, conta, () => !!erro);
+        await dbGravar(prefixo + i, b);
+        blobs[i] = (await dbLer(prefixo + i)) || b; // usa a cópia guardada (não ocupa a memória)
+      } catch (e) { if (!erro) erro = e; }
+    }
+  };
+  await Promise.all([trabalhador(), trabalhador(), trabalhador()]);
+  if (erro) throw erro;
+  return blobs;
+}
+// mantém a tela acesa enquanto baixa (com a tela apagada o iPhone corta o download)
+async function telaAcesa(ligar) {
+  try {
+    if (ligar && !atu.trava && navigator.wakeLock) atu.trava = await navigator.wakeLock.request('screen');
+    if (!ligar && atu.trava) { await atu.trava.release(); atu.trava = null; }
+  } catch { /* não suportado: segue */ }
+}
 async function verificaAtualizacao(manual = false) {
   if (atu.baixando) return;
   if (!DADOS_TESTE && !chaveDados()) { if (manual) statusAtu('Cole a chave de leitura abaixo para ligar a atualização.'); return; }
-  if (!navigator.onLine || (!manual && net.ruim)) { if (manual) statusAtu('Sem internet boa agora. Tenta de novo depois.'); return; }
+  if (!navigator.onLine || (!manual && !atu.pendente && net.ruim)) { if (manual) statusAtu('Sem internet boa agora. Tenta de novo depois.'); return; }
   atu.ultima = Date.now();
   atu.baixando = true;
+  atu.oscilou = false;
+  clearTimeout(atu.retentar);
   let novo = false;
   try {
     novo = await atualizaPacote(manual);
@@ -1775,13 +1853,20 @@ async function verificaAtualizacao(manual = false) {
   } catch (e) {
     console.error(e);
     if (e.message === 'chave') statusAtu('A chave não funcionou (errada, vencida ou sem acesso). Cole a chave de novo.');
-    else if (atu.etapa === 'base') statusBase('Não deu para baixar a base agora (' + e.message + '). Continua de onde parou na próxima vez.');
-    else statusAtu('Não deu para atualizar agora (' + e.message + '). O app tenta de novo depois.');
+    else {
+      // não desiste: guarda o que já chegou e tenta de novo sozinho em 1 minuto (ou assim que o app voltar)
+      atu.pendente = true;
+      atu.retentar = setTimeout(() => verificaAtualizacao(), 60000);
+      const msg = 'A internet falhou no meio. O que já baixou está guardado; continua sozinho em 1 minuto.';
+      if (atu.etapa === 'base') statusBase(msg); else statusAtu(msg);
+    }
     if (manual || e.message === 'chave') aviso(atu.etapa === 'base' ? atu.statusBase : atu.status, 5000);
     else aviso('');
   } finally {
     atu.baixando = false;
+    telaAcesa(false);
   }
+  if (!atu.retentar || novo) atu.pendente = false;
   if (novo) aplicaAtualizacao();
 }
 async function atualizaPacote(manual) {
@@ -1789,12 +1874,18 @@ async function atualizaPacote(manual) {
   if (manual) statusAtu('Verificando…');
   const v = await (await pedeDados('versao.json')).json();
   if (v.versao === versaoAtual()) { statusAtu(`Dados em dia (gerados em ${dataBR(v.versao)}).`); return false; }
-  const blob = await baixaComProgresso(await pedeDados('pacote.zip'), 'Baixando dados novos', 0, v.bytes || 0, statusAtu);
+  telaAcesa(true);
+  let blob;
+  const prefixo = 'pacp:' + v.versao + ':';
+  if (v.partes?.length) {
+    blob = new Blob(await baixaPartes(v.partes, 'main', prefixo, v.bytes, 'Baixando dados novos', statusAtu), { type: 'application/zip' });
+  } else blob = await baixaComProgresso(await pedeDados('pacote.zip'), 'Baixando dados novos', 0, v.bytes || 0, statusAtu);
   if (v.bytes && blob.size !== v.bytes) throw new Error('download incompleto');
   const zip = await abreZip(blob);
   if (!zip.tem('pacote.json')) throw new Error('arquivo inválido');
   await dbGravar('pacote', blob);
   gravarPref('me-versao-dados', v.versao);
+  for (const k of await dbChaves()) if (String(k).startsWith('pacp:')) await dbApagar(k);
   try { await navigator.storage?.persist?.(); } catch { /* opcional */ }
   statusAtu(`Dados atualizados (gerados em ${dataBR(v.versao)}).`);
   return true;
@@ -1846,20 +1937,9 @@ async function atualizaBase(manual) {
     }
   } catch { /* sem estimativa: segue */ }
   const prefixo = 'basep:' + v.versao + ':';
-  const chaves = [], partes = [];
-  let feito = 0;
-  for (let i = 0; i < v.partes.length; i++) {
-    const p = v.partes[i], k = prefixo + i;
-    let b = await dbLer(k);
-    if (!b || b.size !== p.bytes) {
-      b = await baixaComProgresso(await pedeDados(p.nome, 'base'), 'Baixando base offline', feito, v.bytes, statusBase);
-      if (b.size !== p.bytes) throw new Error('parte incompleta');
-      await dbGravar(k, b);
-      b = await dbLer(k); // usa a cópia guardada (não fica tudo na memória)
-    }
-    chaves.push(k); partes.push(b);
-    feito += p.bytes;
-  }
+  telaAcesa(true);
+  const partes = await baixaPartes(v.partes, 'base', prefixo, v.bytes, 'Baixando base offline', statusBase);
+  const chaves = v.partes.map((_, i) => prefixo + i);
   const blob = new Blob(partes, { type: 'application/zip' });
   if (!(await abreZip(blob)).tem('base.json')) throw new Error('base inválida');
   await apagaBaseLocal(v.versao); // tira a antiga (e restos de outras versões)
@@ -1882,7 +1962,7 @@ function aplicaAtualizacao() {
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && atu.recarregar) location.reload();
-  if (!document.hidden && Date.now() - atu.ultima > 10 * 60 * 1000) verificaAtualizacao();
+  if (!document.hidden && (atu.pendente || Date.now() - atu.ultima > 10 * 60 * 1000)) setTimeout(() => verificaAtualizacao(), 1500);
 });
 addEventListener('online', () => setTimeout(() => verificaAtualizacao(), 3000));
 setInterval(() => verificaAtualizacao(), 30 * 60 * 1000);

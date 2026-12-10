@@ -2,11 +2,12 @@
 monitor-earth — envia os dados para o repositório PRIVADO do GitHub
 (argiminas/monitor-earth-dados). Os celulares baixam de lá sozinhos.
 
-- Pacote de dados (~41 MB): ramo "main"  → pacote.zip + versao.json
-  Chamado automaticamente pelo empacotar.py.
-- Base offline (~570 MB):  ramo "base"  → base.000, base.001… (partes de 90 MB) + versao.json
-  Chamado automaticamente pelo base_offline.py. O GitHub aceita no máximo 100 MB por arquivo,
-  por isso a base vai em partes; o celular baixa as partes e junta de novo.
+- Pacote de dados (~41 MB): ramo "main"  → pacote.000, pacote.001… + versao.json
+  (e pacote.zip inteiro, para versões antigas do app). Chamado automaticamente pelo empacotar.py.
+- Base offline (~570 MB):  ramo "base"  → base.000, base.001… + versao.json
+  Chamado automaticamente pelo base_offline.py.
+Tudo vai em partes de 8 MB: o celular baixa 3 de cada vez e, se a internet falhar,
+baixa de novo só a parte que caiu (o GitHub não deixa continuar um arquivo pela metade).
 
 Também dá para rodar sozinho (envia o mais novo da pasta saida):
     python publicar_dados.py          → pacote de dados
@@ -26,7 +27,7 @@ PROJETO = Path(__file__).resolve().parent.parent
 SAIDA = PROJETO / "saida"
 PASTA = PROJETO / "satelite_cache" / "_publicar"   # pasta de trabalho (fora do git do app)
 REPO = "https://github.com/argiminas/monitor-earth-dados.git"
-PARTE = 90 * 1024 * 1024
+PARTE = 8 * 1024 * 1024
 
 
 def git(*args):
@@ -62,6 +63,22 @@ def envia(ramo: str, preparar, versao: dict, rotulo: str) -> bool:
     return True
 
 
+def divide(arquivo: Path, pasta: Path, prefixo: str) -> list:
+    """Corta o arquivo em partes de PARTE bytes: prefixo.000, prefixo.001…"""
+    partes = []
+    with open(arquivo, "rb") as f:
+        i = 0
+        while True:
+            bloco = f.read(PARTE)
+            if not bloco:
+                break
+            nome = f"{prefixo}.{i:03d}"
+            (pasta / nome).write_bytes(bloco)
+            partes.append({"nome": nome, "bytes": len(bloco)})
+            i += 1
+    return partes
+
+
 def publica(pacote: Path) -> bool:
     """Pacote de dados (ramo main)."""
     pacote = Path(pacote)
@@ -74,23 +91,24 @@ def publica(pacote: Path) -> bool:
     versao = {
         "app": "monitor-earth", "tipo": "pacote",
         "versao": meta.get("gerado") or datetime.datetime.now().isoformat(timespec="seconds"),
-        "arquivo": pacote.name, "bytes": pacote.stat().st_size,
+        "arquivo": pacote.name, "bytes": pacote.stat().st_size, "partes": [],
         "enviado": datetime.datetime.now().isoformat(timespec="seconds"),
     }
 
     def preparar(pasta):
+        versao["partes"] = divide(pacote, pasta, "pacote")
         shutil.copyfile(pacote, pasta / "pacote.zip")
         (pasta / "README.md").write_text(
             "Dados do monitor-earth (PRIVADO). Gerado pelo empacotar.bat — não editar à mão.\n"
             "A base offline fica no ramo 'base'.\n", encoding="utf-8")
-        return ["pacote.zip", "README.md"]
+        return [p["nome"] for p in versao["partes"]] + ["pacote.zip", "README.md"]
 
     print(f"\nEnviando o pacote para os celulares ({pacote.stat().st_size / 1e6:.0f} MB)…", flush=True)
     return envia("main", preparar, versao, "Pacote")
 
 
 def publica_base(base: Path) -> bool:
-    """Base offline (ramo base), em partes de 90 MB."""
+    """Base offline (ramo base), em partes de 8 MB."""
     base = Path(base)
     try:
         with zipfile.ZipFile(base) as z:
@@ -103,16 +121,7 @@ def publica_base(base: Path) -> bool:
     partes = []
 
     def preparar(pasta):
-        with open(base, "rb") as f:
-            i = 0
-            while True:
-                bloco = f.read(PARTE)
-                if not bloco:
-                    break
-                nome = f"base.{i:03d}"
-                (pasta / nome).write_bytes(bloco)
-                partes.append({"nome": nome, "bytes": len(bloco)})
-                i += 1
+        partes.extend(divide(base, pasta, "base"))
         return [p["nome"] for p in partes]
 
     versao = {
